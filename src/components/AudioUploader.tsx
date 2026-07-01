@@ -17,72 +17,148 @@ interface AudioUploaderProps {
 export default function AudioUploader({ onUploadComplete }: AudioUploaderProps) {
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [processing, setProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const handleFileSelect = useCallback(async (file: File) => {
-    // Validate file type
     if (!isValidAudioFile(file)) {
       setError("Please select an MP3, WAV, M4A, or AAC audio file");
       return;
     }
 
-    // Validate file size (5GB = 5 * 1024 * 1024 * 1024 bytes)
     const MAX_FILE_SIZE = 5 * 1024 * 1024 * 1024;
     if (file.size > MAX_FILE_SIZE) {
       setError("File size exceeds 5GB limit. Please use a smaller file.");
       return;
     }
 
-    // Validate file is not empty
     if (file.size === 0) {
       setError("File is empty. Please select a valid audio file.");
       return;
     }
 
     setUploading(true);
+    setProcessing(false);
     setProgress(0);
     setError(null);
 
     try {
-      const formData = new FormData();
-      formData.append("file", file);
-      formData.append("fileLastModified", file.lastModified.toString());
+      const CHUNK_SIZE = 10 * 1024 * 1024; // 10MB per chunk
+      const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
+      const sessionUploadId = crypto.randomUUID();
+      let bytesSent = 0;
 
-      // Use XHR so we get real upload progress events (fetch doesn't support this)
+      const uploadChunk = (chunkIndex: number): Promise<Record<string, unknown>> =>
+        new Promise((resolve, reject) => {
+          const start = chunkIndex * CHUNK_SIZE;
+          const end = Math.min(start + CHUNK_SIZE, file.size);
+          const chunk = file.slice(start, end);
+
+          const formData = new FormData();
+          formData.append("uploadId", sessionUploadId);
+          formData.append("chunkIndex", chunkIndex.toString());
+          formData.append("totalChunks", totalChunks.toString());
+          formData.append("chunk", chunk);
+          formData.append("filename", file.name);
+
+          if (chunkIndex === totalChunks - 1) {
+            formData.append("fileLastModified", file.lastModified.toString());
+          }
+
+          const xhr = new XMLHttpRequest();
+          const chunkStart = bytesSent;
+
+          xhr.upload.addEventListener("progress", (e) => {
+            if (e.lengthComputable) {
+              const totalSent = chunkStart + e.loaded;
+              setProgress(Math.round((totalSent / file.size) * 100));
+            }
+          });
+
+          xhr.addEventListener("load", () => {
+            if (xhr.status >= 200 && xhr.status < 300) {
+              try {
+                bytesSent = end;
+                resolve(JSON.parse(xhr.responseText) as Record<string, unknown>);
+              } catch {
+                reject(new Error(`Chunk ${chunkIndex}: invalid server response`));
+              }
+            } else {
+              try {
+                const err = JSON.parse(xhr.responseText);
+                reject(new Error(`Chunk ${chunkIndex} failed (HTTP ${xhr.status}): ${err.error || "unknown"}`));
+              } catch {
+                reject(new Error(`Chunk ${chunkIndex} failed (HTTP ${xhr.status})`));
+              }
+            }
+          });
+
+          xhr.addEventListener("error", () => reject(new Error(`Chunk ${chunkIndex}: network error`)));
+          xhr.addEventListener("abort", () => reject(new Error(`Chunk ${chunkIndex}: cancelled`)));
+
+          xhr.open("POST", "/api/upload/chunk");
+          xhr.send(formData);
+        });
+
+      // Upload all chunks sequentially
+      let assemblyUploadId: string | null = null;
+      for (let i = 0; i < totalChunks; i++) {
+        const result = await uploadChunk(i);
+        if (result.assembling && result.uploadId) {
+          assemblyUploadId = result.uploadId as string;
+        }
+      }
+
+      if (!assemblyUploadId) {
+        throw new Error("Upload completed but no assembly ID returned");
+      }
+
+      // Switch to processing state while server assembles chunks in background
+      setProgress(100);
+      setProcessing(true);
+
       const uploadData = await new Promise<UploadResponse>((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
+        let networkErrors = 0;
+        let shouldStop = false;
+        const MAX_NETWORK_ERRORS = 60;
 
-        xhr.upload.addEventListener("progress", (e) => {
-          if (e.lengthComputable) {
-            setProgress(Math.round((e.loaded / e.total) * 100));
-          }
-        });
+        const poll = async () => {
+          if (shouldStop) return;
 
-        xhr.addEventListener("load", () => {
-          if (xhr.status >= 200 && xhr.status < 300) {
-            try {
-              resolve(JSON.parse(xhr.responseText) as UploadResponse);
-            } catch {
-              reject(new Error("Invalid server response"));
+          try {
+            const res = await fetch(`/api/upload/status/${assemblyUploadId}`);
+            const data = await res.json();
+            networkErrors = 0; // reset on success
+            if (data.status === "complete") {
+              shouldStop = true;
+              return resolve(data.result as UploadResponse);
             }
-          } else {
-            try {
-              const err = JSON.parse(xhr.responseText);
-              reject(new Error(err.error || "Upload failed"));
-            } catch {
-              reject(new Error(`Upload failed (${xhr.status})`));
+            if (data.status === "error") {
+              shouldStop = true;
+              return reject(new Error(`Assembly failed: ${data.error}`));
             }
+            setTimeout(poll, 2000);
+          } catch {
+            // iOS Safari often throws "Load failed" immediately after a large XHR upload —
+            // retry silently rather than giving up with exponential backoff
+            networkErrors++;
+            if (networkErrors >= MAX_NETWORK_ERRORS) {
+              shouldStop = true;
+              reject(new Error("Upload complete but Safari couldn't confirm. The file uploaded successfully — check your Recordings page."));
+              return;
+            }
+            const backoffDelay = Math.min(5000 * Math.pow(1.5, networkErrors - 1), 30000);
+            setTimeout(poll, backoffDelay);
           }
-        });
+        };
 
-        xhr.addEventListener("error", () => reject(new Error("Network error during upload")));
-        xhr.addEventListener("abort", () => reject(new Error("Upload cancelled")));
-
-        xhr.open("POST", "/api/upload");
-        xhr.send(formData);
+        // Add initial delay to let Safari's network stack recover after large XHR upload
+        setTimeout(poll, 10000);
       });
 
-      // Submit transcription job with filepath
+      setProcessing(false);
+
+      // Submit transcription job
       const transcribeResponse = await fetch("/api/transcribe", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -106,6 +182,7 @@ export default function AudioUploader({ onUploadComplete }: AudioUploaderProps) 
       setError(message);
     } finally {
       setUploading(false);
+      setProcessing(false);
     }
   }, [onUploadComplete]);
 
@@ -117,7 +194,9 @@ export default function AudioUploader({ onUploadComplete }: AudioUploaderProps) 
             {uploading ? (
               <div className="text-center">
                 <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600 mx-auto mb-4"></div>
-                <p className="text-sm text-gray-600">Uploading... {progress.toFixed(0)}%</p>
+                <p className="text-sm text-gray-600">
+                  {processing ? "Processing…" : `Uploading… ${progress}%`}
+                </p>
               </div>
             ) : (
               <>
