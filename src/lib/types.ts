@@ -63,6 +63,7 @@ export interface RecordingMetadata {
   file_created_at?: string;  // ISO string from file.lastModified (sent by client at upload time)
   recorded_at?: string;      // ISO string from audio file metadata (music-metadata); null if not embedded
   transcribed_at?: string;   // ISO string set when AssemblyAI transcription status becomes 'completed'
+  speaker_names?: Record<string, string>;  // original speaker label -> custom display name
 }
 
 import { z } from 'zod';

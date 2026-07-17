@@ -51,4 +51,7 @@ function runMigrations(db: Database.Database): void {
   if (!names.has('transcribed_at')) {
     db.exec('ALTER TABLE recordings ADD COLUMN transcribed_at TEXT');
   }
+  if (!names.has('speaker_names_json')) {
+    db.exec('ALTER TABLE recordings ADD COLUMN speaker_names_json TEXT');
+  }
 }
