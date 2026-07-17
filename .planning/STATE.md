@@ -77,6 +77,7 @@ None identified yet.
 | 260611-cyx | Restore Phase 1.5 plans from Vercel Postgres back to SQLite + local filesystem, and fix ROADMAP.md Vercel references | 2026-06-11 | 970d462 | [260611-cyx-restore-phase-1-5-plans-from-vercel-post](./quick/260611-cyx-restore-phase-1-5-plans-from-vercel-post/) |
 | 260717-fmf | Add a simple UI way to permanently re-name Speaker A, Speaker B etc when viewing an existing transcription | 2026-07-17 | a5d82d8 | [260717-fmf-add-a-simple-ui-way-to-permanently-re-na](./quick/260717-fmf-add-a-simple-ui-way-to-permanently-re-na/) |
 | 260717-go8 | Redesign speaker renaming as a speaker list at top of transcript with name fields + apply button | 2026-07-17 | 6043519 | [260717-go8-redesign-speaker-renaming-as-a-speaker-l](./quick/260717-go8-redesign-speaker-renaming-as-a-speaker-l/) |
+| 260717-ha7 | Fix Export button using stale speaker names — now reflects renames applied via Speakers panel without reload | 2026-07-17 | e1340df | [260717-ha7-fix-export-button-using-stale-speaker-na](./quick/260717-ha7-fix-export-button-using-stale-speaker-na/) |
 | 260618-m4a | Fix m4a upload rejection: remove 50MB cap from isValidAudioFile (size checked separately in AudioUploader); add .mp4 extension | 2026-06-18 | ee799e9 | — |
 | 260618-prg | Real upload progress via XHR; transcript page shows queued/processing states with elapsed timer and animated bar | 2026-06-18 | b8f717d | — |
 
