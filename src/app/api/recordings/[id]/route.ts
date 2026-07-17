@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getRecordingById, deleteRecording } from "@/lib/recording-store";
+import { getRecordingById, deleteRecording, updateSpeakerNames } from "@/lib/recording-store";
 import { deleteFile } from "@/lib/vercel-blob";
 
 export const dynamic = "force-dynamic";
@@ -33,6 +33,73 @@ export async function GET(
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown error";
     console.error("Failed to fetch recording:", error);
+
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
+}
+
+// PATCH: Update per-recording speaker name overrides
+export async function PATCH(
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  try {
+    const { id } = await params;
+
+    if (!id) {
+      return NextResponse.json(
+        { error: "Recording ID is required" },
+        { status: 400 }
+      );
+    }
+
+    const body = await request.json();
+    const speakerNames = body?.speaker_names;
+
+    if (
+      typeof speakerNames !== "object" ||
+      speakerNames === null ||
+      Array.isArray(speakerNames)
+    ) {
+      return NextResponse.json(
+        { error: "speaker_names must be an object" },
+        { status: 400 }
+      );
+    }
+
+    for (const [key, value] of Object.entries(speakerNames)) {
+      if (typeof key !== "string" || typeof value !== "string") {
+        return NextResponse.json(
+          { error: "speaker_names must map strings to strings" },
+          { status: 400 }
+        );
+      }
+    }
+
+    // Synchronous better-sqlite3 call — no await
+    const recording = getRecordingById(id);
+
+    if (!recording) {
+      return NextResponse.json(
+        { error: "Recording not found" },
+        { status: 404 }
+      );
+    }
+
+    // Trim values; drop entries whose trimmed value is empty or equals the original label
+    const cleanedMap: Record<string, string> = {};
+    for (const [original, value] of Object.entries(speakerNames as Record<string, string>)) {
+      const trimmed = value.trim();
+      if (trimmed === "" || trimmed === original) continue;
+      cleanedMap[original] = trimmed;
+    }
+
+    updateSpeakerNames(id, cleanedMap);
+
+    return NextResponse.json({ speaker_names: cleanedMap }, { status: 200 });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown error";
+    console.error("Failed to update speaker names:", error);
 
     return NextResponse.json({ error: message }, { status: 500 });
   }

@@ -50,7 +50,8 @@ export function getAllRecordings(): RecordingMetadata[] {
 
   const rows = db.prepare(`
     SELECT id, filename, filepath, status, audio_duration, confidence, speaker_count,
-           utterances_json, created_at, updated_at, file_created_at, recorded_at, transcribed_at
+           utterances_json, created_at, updated_at, file_created_at, recorded_at, transcribed_at,
+           speaker_names_json
     FROM recordings
     ORDER BY created_at DESC
   `).all() as any[];
@@ -69,6 +70,7 @@ export function getAllRecordings(): RecordingMetadata[] {
     file_created_at: row.file_created_at as string | undefined,
     recorded_at: row.recorded_at as string | undefined,
     transcribed_at: row.transcribed_at as string | undefined,
+    speaker_names: row.speaker_names_json ? JSON.parse(row.speaker_names_json as string) : undefined,
   }));
 }
 
@@ -77,7 +79,8 @@ export function getRecordingById(id: string): RecordingMetadata | null {
 
   const row = db.prepare(`
     SELECT id, filename, filepath, status, audio_duration, confidence, speaker_count,
-           utterances_json, created_at, updated_at, file_created_at, recorded_at, transcribed_at
+           utterances_json, created_at, updated_at, file_created_at, recorded_at, transcribed_at,
+           speaker_names_json
     FROM recordings
     WHERE id = ?
   `).get(id) as any;
@@ -98,11 +101,20 @@ export function getRecordingById(id: string): RecordingMetadata | null {
     file_created_at: row.file_created_at as string | undefined,
     recorded_at: row.recorded_at as string | undefined,
     transcribed_at: row.transcribed_at as string | undefined,
+    speaker_names: row.speaker_names_json ? JSON.parse(row.speaker_names_json as string) : undefined,
   };
 }
 
 export function deleteRecording(id: string): boolean {
   const db = getDatabase();
   const info = db.prepare('DELETE FROM recordings WHERE id = ?').run(id);
+  return info.changes > 0;
+}
+
+export function updateSpeakerNames(id: string, names: Record<string, string>): boolean {
+  const db = getDatabase();
+  const info = db.prepare(
+    `UPDATE recordings SET speaker_names_json = ?, updated_at = datetime('now') WHERE id = ?`
+  ).run(JSON.stringify(names), id);
   return info.changes > 0;
 }

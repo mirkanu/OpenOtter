@@ -81,8 +81,10 @@ export default async function RecordingDetailPage({ params }: PageProps) {
       {/* Synced transcript + audio player */}
       {recording.utterances && recording.utterances.length > 0 ? (
         <SyncedTranscript
+          recordingId={id}
           audioUrl={audioUrl}
           utterances={recording.utterances}
+          initialSpeakerNames={recording.speaker_names ?? {}}
         />
       ) : (
         <div className="rounded-lg border border-muted bg-muted/20 p-4 text-sm text-muted-foreground">

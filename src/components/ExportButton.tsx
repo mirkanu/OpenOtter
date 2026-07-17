@@ -24,8 +24,10 @@ function buildMarkdownExport(recording: RecordingMetadata): string {
     "",
   ].filter(Boolean);
 
+  const names = recording.speaker_names ?? {};
   for (const utterance of recording.utterances ?? []) {
-    lines.push(`**${utterance.speaker}:** ${utterance.text}`);
+    const displayName = names[utterance.speaker]?.trim() || utterance.speaker;
+    lines.push(`**${displayName}:** ${utterance.text}`);
     lines.push("");
   }
 
