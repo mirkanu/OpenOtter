@@ -12,6 +12,7 @@ interface SyncedTranscriptProps {
   audioUrl: string; // proxy URL, e.g. /api/audio/{id}
   utterances: TranscriptUtterance[];
   initialSpeakerNames: Record<string, string>;
+  onRenamed?: (names: Record<string, string>) => void;
 }
 
 function formatTime(milliseconds: number): string {
@@ -42,7 +43,7 @@ function getSpeakerColor(speaker: string): string {
   return colors[Math.abs(index) % colors.length] || colors[0];
 }
 
-export default function SyncedTranscript({ recordingId, audioUrl, utterances, initialSpeakerNames }: SyncedTranscriptProps) {
+export default function SyncedTranscript({ recordingId, audioUrl, utterances, initialSpeakerNames, onRenamed }: SyncedTranscriptProps) {
   const audioPlayerRef = useRef<AudioPlayerRef>(null);
   const [currentTime, setCurrentTime] = useState(0);
   const lastUpdateTime = useRef<number>(0);
@@ -90,6 +91,7 @@ export default function SyncedTranscript({ recordingId, audioUrl, utterances, in
         return;
       }
 
+      onRenamed?.(next);
       toast.success("Speakers updated");
     } catch {
       setSpeakerNames(previous);
