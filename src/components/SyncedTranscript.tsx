@@ -4,11 +4,14 @@ import { useState, useRef, useMemo } from 'react';
 import AudioPlayer, { type AudioPlayerRef } from './AudioPlayer';
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
+import { toast } from "sonner";
 import type { TranscriptUtterance } from '@/lib/types';
 
 interface SyncedTranscriptProps {
+  recordingId: string;
   audioUrl: string; // proxy URL, e.g. /api/audio/{id}
   utterances: TranscriptUtterance[];
+  initialSpeakerNames: Record<string, string>;
 }
 
 function formatTime(milliseconds: number): string {
@@ -39,10 +42,59 @@ function getSpeakerColor(speaker: string): string {
   return colors[Math.abs(index) % colors.length] || colors[0];
 }
 
-export default function SyncedTranscript({ audioUrl, utterances }: SyncedTranscriptProps) {
+export default function SyncedTranscript({ recordingId, audioUrl, utterances, initialSpeakerNames }: SyncedTranscriptProps) {
   const audioPlayerRef = useRef<AudioPlayerRef>(null);
   const [currentTime, setCurrentTime] = useState(0);
   const lastUpdateTime = useRef<number>(0);
+  const [speakerNames, setSpeakerNames] = useState<Record<string, string>>(initialSpeakerNames);
+  const [editing, setEditing] = useState<string | null>(null); // original speaker label being edited
+  const [draftValue, setDraftValue] = useState("");
+
+  const displayName = (s: string) => speakerNames[s]?.trim() || s;
+
+  const startEditing = (original: string) => {
+    setDraftValue(displayName(original));
+    setEditing(original);
+  };
+
+  const cancelEditing = () => {
+    setEditing(null);
+    setDraftValue("");
+  };
+
+  const saveEditing = async (original: string) => {
+    const trimmed = draftValue.trim();
+    const previous = speakerNames;
+    const next = { ...speakerNames };
+    if (trimmed === "" || trimmed === original) {
+      delete next[original];
+    } else {
+      next[original] = trimmed;
+    }
+
+    setSpeakerNames(next);
+    setEditing(null);
+    setDraftValue("");
+
+    try {
+      const res = await fetch(`/api/recordings/${recordingId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ speaker_names: next }),
+      });
+
+      if (!res.ok) {
+        setSpeakerNames(previous);
+        toast.error("Rename failed");
+        return;
+      }
+
+      toast.success("Speaker renamed");
+    } catch {
+      setSpeakerNames(previous);
+      toast.error("Rename failed");
+    }
+  };
 
   const handleTimeUpdate = (time: number) => {
     const now = Date.now();
@@ -101,13 +153,44 @@ export default function SyncedTranscript({ audioUrl, utterances }: SyncedTranscr
               )}
               onClick={() => handleClickUtterance(utterance.start)}
             >
-              <Badge
-                variant="outline"
-                className="mb-2"
-                style={{ backgroundColor: speakerColor, color: '#fff', borderColor: speakerColor }}
-              >
-                {utterance.speaker}
-              </Badge>
+              {editing === utterance.speaker ? (
+                <input
+                  autoFocus
+                  type="text"
+                  value={draftValue}
+                  onChange={(e) => setDraftValue(e.target.value)}
+                  onClick={(e) => e.stopPropagation()}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      saveEditing(utterance.speaker);
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      cancelEditing();
+                    }
+                  }}
+                  onBlur={() => saveEditing(utterance.speaker)}
+                  className="mb-2 block w-40 max-w-full rounded-md border border-input bg-background px-2 text-base"
+                  style={{ minHeight: "2.25rem" }}
+                />
+              ) : (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    startEditing(utterance.speaker);
+                  }}
+                  className="mb-2 inline-block"
+                  style={{ minHeight: "2.25rem" }}
+                >
+                  <Badge
+                    variant="outline"
+                    style={{ backgroundColor: speakerColor, color: '#fff', borderColor: speakerColor }}
+                  >
+                    {displayName(utterance.speaker)}
+                  </Badge>
+                </button>
+              )}
               <p className="text-sm whitespace-pre-wrap">
                 {utterance.text}
               </p>
