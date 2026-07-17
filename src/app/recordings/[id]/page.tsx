@@ -1,6 +1,5 @@
 import { notFound } from "next/navigation";
-import { ExportButton } from "@/components/ExportButton";
-import SyncedTranscript from "@/components/SyncedTranscript";
+import RecordingDetailClient from "@/components/RecordingDetailClient";
 import { formatDuration, formatDate } from "@/lib/utils";
 import type { RecordingMetadata } from "@/lib/types";
 import { getRecordingById } from "@/lib/recording-store";
@@ -53,44 +52,30 @@ export default async function RecordingDetailPage({ params }: PageProps) {
   // Proxy URL for audio playback
   const audioUrl = `/api/audio/${id}`;
 
+  const durationDisplay =
+    recording.audio_duration != null
+      ? formatDuration(recording.audio_duration)
+      : null;
+
+  const speakerCountDisplay =
+    recording.speaker_count != null && recording.speaker_count > 0
+      ? `${recording.speaker_count} ${
+          recording.speaker_count === 1 ? "speaker" : "speakers"
+        }`
+      : null;
+
   return (
     <div className="py-2 space-y-6">
-      {/* Metadata block per D-12 */}
-      <section className="space-y-3">
-        <h1 className="text-xl font-semibold leading-tight">
-          {recording.filename.replace(/\.[^.]+$/, "")}
-        </h1>
-        <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
-          {recordedDisplay && <span>{recordedDisplay}</span>}
-          {transcribedDisplay && <span>{transcribedDisplay}</span>}
-          {recording.audio_duration != null && (
-            <span>{formatDuration(recording.audio_duration)}</span>
-          )}
-          {recording.speaker_count != null && recording.speaker_count > 0 && (
-            <span>
-              {recording.speaker_count}{" "}
-              {recording.speaker_count === 1 ? "speaker" : "speakers"}
-            </span>
-          )}
-          {confidenceDisplay && <span>{confidenceDisplay}</span>}
-        </div>
-        {/* Export button per D-13 */}
-        <ExportButton recording={recording} />
-      </section>
-
-      {/* Synced transcript + audio player */}
-      {recording.utterances && recording.utterances.length > 0 ? (
-        <SyncedTranscript
-          recordingId={id}
-          audioUrl={audioUrl}
-          utterances={recording.utterances}
-          initialSpeakerNames={recording.speaker_names ?? {}}
-        />
-      ) : (
-        <div className="rounded-lg border border-muted bg-muted/20 p-4 text-sm text-muted-foreground">
-          This recording does not have a transcript yet.
-        </div>
-      )}
+      <RecordingDetailClient
+        recording={recording}
+        recordingId={id}
+        audioUrl={audioUrl}
+        recordedDisplay={recordedDisplay}
+        transcribedDisplay={transcribedDisplay}
+        durationDisplay={durationDisplay}
+        speakerCountDisplay={speakerCountDisplay}
+        confidenceDisplay={confidenceDisplay}
+      />
     </div>
   );
 }
