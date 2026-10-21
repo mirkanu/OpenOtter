@@ -81,6 +81,7 @@ None identified yet.
 | 260618-m4a | Fix m4a upload rejection: remove 50MB cap from isValidAudioFile (size checked separately in AudioUploader); add .mp4 extension | 2026-06-18 | ee799e9 | | — |
 | 260618-prg | Real upload progress via XHR; transcript page shows queued/processing states with elapsed timer and animated bar | 2026-06-18 | b8f717d | | — |
 | 261021-d8r | Audio file retention (7-day default, configurable) + upload dedup fix — content-addressed sha256 filenames, dedup racing transcript polls, 7d retention with settings-editable default, pin button, /settings page, daily cron via /api/cron/cleanup | 2026-10-21 | ab1acb5 | Verified | [261021-d8r-audio-file-retention-7-day-default-confi](./quick/261021-d8r-audio-file-retention-7-day-default-confi/) |
+| 261021-h5f | Fix retention cleanup so it only deletes the audio file — removed `DELETE FROM recordings`, added `audio_expired` flag, UI renders "Audio expired" badge + hidden player + disabled pin button while preserving the transcript | 2026-10-21 | 34a5532 | Verified | [261021-h5f-fix-retention-cleanup-so-it-only-deletes](./quick/261021-h5f-fix-retention-cleanup-so-it-only-deletes/) |
 
 ### Todos
 
@@ -107,6 +108,8 @@ None identified yet.
 - Phase 01 + 01.5 complete; app is live at otter.gsdlabs.dev (Cloudflare Access protected)
 - SQLite DB at /home/services/openotter/openotter.db; uploads at /home/services/openotter/uploads/
 - ecosystem.config.js has ASSEMBLYAI_API_KEY and OPENOTTER_RESEND_API_KEY hardcoded in env block (env_file alone was not propagating them)
+- **Unrecoverable data loss (261021-h5f):** 37 transcripts are gone for good — 36 dropped by the 2026-10-21 first cleanup run of `261021-d8r` (before the row-preserving fix landed), plus 1 (Charley Surrey 16 Oct) dropped by an HTTP smoke test that hit the still-old PM2 code just before restart. Live DB now has 2 rows. **Notion restore is not feasible** — Phase 02 of v2 is planned-only, `/api/transcribe/*` makes zero Notion calls, so no OpenOtter pages exist in the Notion workspace to import from. Recovery means re-uploading the source audio from iPhone Voice Memos.
+- **Open threat flags (pre-existing, not introduced by 261021-h5f):** hardcoded `ASSEMBLYAI_API_KEY` + `OPENOTTER_RESEND_API_KEY` in `ecosystem.config.js` (already in git history — rotation is mandatory, not optional), and a `ghp_*` GitHub PAT sitting in `.git/config` via `git remote -v`. Rotate both as a separate dedicated task.
 - Phase 02 (Notion Integration) is planned with 3 plans ready to execute whenever Milestone 2 starts
 - AssemblyAI audio_duration is in seconds; utterance start/end timestamps are in milliseconds
 
