@@ -139,6 +139,24 @@ function runMigrations(db: Database.Database): void {
     `INSERT OR IGNORE INTO settings (key, value) VALUES ('default_retention_days', '7')`
   );
 
+  // --- Pending transcription jobs (added by 261021-mlt) ---
+  // Written by POST /api/transcribe at submit time so the server remembers a
+  // job exists even if the client-side poll is abandoned. Reconcile pass in
+  // /api/cron/cleanup reads it to recover transcripts. Deliberately a
+  // separate table: pending_jobs holds local filesystem paths and is swept
+  // on its own schedule, while recordings rows are permanent.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS pending_jobs (
+      job_id TEXT PRIMARY KEY,
+      filename TEXT NOT NULL,
+      filepath TEXT NOT NULL,
+      file_created_at TEXT,
+      recorded_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      checked_at TEXT
+    )
+  `);
+
   // --- One-time backfill — populate delete_after for existing rows using the
   // seeded default_retention_days so the first cleanup sweep clears most of
   // the backlog. Safe to re-run: WHERE delete_after IS NULL guard skips already-set rows.

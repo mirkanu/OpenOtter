@@ -4,6 +4,7 @@ import { existsSync } from "fs";
 import path from "path";
 import { getDatabase } from "@/lib/database";
 import { UPLOAD_DIR } from "@/lib/upload-paths";
+import { reconcilePendingJobs } from "@/lib/pending-jobs";
 
 export const dynamic = "force-dynamic";
 
@@ -22,6 +23,26 @@ export async function POST(request: NextRequest) {
 
   const start = Date.now();
   const db = getDatabase();
+
+  // --- Pass 0: reconcile abandoned transcription jobs (261021-mlt). ---
+  // MUST run before Pass 1 and Pass 2:
+  //   - Pass 2 builds its `referenced` set from recordings. Reconciling first
+  //     means a recovered transcript's audio file is in that set in the same
+  //     run and can never be misclassified as an orphan.
+  //   - Pass 1 cannot touch a row reconcile just created: saveRecording sets
+  //     delete_after to now + default_retention_days, so a fresh row is never
+  //     past its retention horizon.
+  // Wrapped because an uncaught throw here would abort Pass 1 and Pass 2
+  // entirely and silently delay audio expiry.
+  let reconcile = { reconciled: 0, stillRunning: 0, errors: 0, pruned: 0 };
+  try {
+    reconcile = await reconcilePendingJobs();
+    if (reconcile.reconciled > 0 || reconcile.errors > 0 || reconcile.pruned > 0) {
+      console.log(`[cleanup] reconcile: ${JSON.stringify(reconcile)}`);
+    }
+  } catch (e) {
+    console.warn("[cleanup] reconcile pass failed, continuing to Pass 1:", e);
+  }
 
   // --- Pass 1: DB rows past delete_after whose pin has lapsed. ---
   // Pin semantics: each click on /pin sets pinned_until = now + 30 days, so a
@@ -125,5 +146,11 @@ export async function POST(request: NextRequest) {
   console.log(
     `[cleanup] done in ${durationMs}ms — ${expiredRows} rows expired, ${deletedFiles} files`
   );
-  return NextResponse.json({ ok: true, expiredRows, deletedFiles, durationMs });
+  return NextResponse.json({
+    ok: true,
+    expiredRows,
+    deletedFiles,
+    durationMs,
+    ...reconcile,
+  });
 }

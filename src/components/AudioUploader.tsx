@@ -163,7 +163,12 @@ export default function AudioUploader({ onUploadComplete }: AudioUploaderProps) 
       const transcribeResponse = await fetch("/api/transcribe", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ filepath: uploadData.filepath, filename: uploadData.filename }),
+        body: JSON.stringify({
+          filepath: uploadData.filepath,
+          filename: uploadData.filename,
+          fileCreatedAt: uploadData.fileCreatedAt,
+          recordedAt: uploadData.recordedAt,
+        }),
       });
 
       if (!transcribeResponse.ok) {

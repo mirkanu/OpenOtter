@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getTranscriptionResult } from "@/lib/assemblyai";
 import { saveRecording, updateTranscribedAt } from "@/lib/recording-store";
+import { clearPendingJob } from "@/lib/pending-jobs";
 import type { TranscriptResult } from "@/lib/types";
 
 // Disable caching for status endpoint
@@ -49,6 +50,11 @@ export async function GET(
         if (result.status === "completed" && recordingId) {
           updateTranscribedAt(recordingId, new Date().toISOString());
         }
+
+        // Primary path by which a fast-path job leaves the pending table
+        // so the daily reconcile pass never calls AssemblyAI for it. Safe
+        // even if no pending row was ever written (the DELETE is a no-op).
+        clearPendingJob(jobId);
       }
     }
 

@@ -42,6 +42,9 @@ export interface UploadResponse {
 
 export interface TranscribeRequest {
   filepath: string;
+  filename: string;
+  fileCreatedAt?: string;
+  recordedAt?: string | null;
 }
 
 export interface TranscribeResponse {
