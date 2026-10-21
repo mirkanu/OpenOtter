@@ -36,7 +36,7 @@ export function getDatabase(): Database.Database {
   return db;
 }
 
-// Idempotent migration: adds the three date columns if they don't already exist.
+// Idempotent migration: adds columns / indexes / tables if they don't already exist.
 // SQLite ALTER TABLE ADD COLUMN is O(1) and safe on tables with existing rows
 // as long as columns are nullable (no NOT NULL without a DEFAULT).
 function runMigrations(db: Database.Database): void {
@@ -54,4 +54,50 @@ function runMigrations(db: Database.Database): void {
   if (!names.has('speaker_names_json')) {
     db.exec('ALTER TABLE recordings ADD COLUMN speaker_names_json TEXT');
   }
+
+  // --- Retention columns (added by 261021-d8r) ---
+  if (!names.has('pinned')) {
+    db.exec('ALTER TABLE recordings ADD COLUMN pinned INTEGER DEFAULT 0');
+  }
+  if (!names.has('pinned_until')) {
+    db.exec('ALTER TABLE recordings ADD COLUMN pinned_until TEXT');
+  }
+  if (!names.has('delete_after')) {
+    db.exec('ALTER TABLE recordings ADD COLUMN delete_after TEXT');
+  }
+  if (!names.has('kept_at')) {
+    db.exec('ALTER TABLE recordings ADD COLUMN kept_at TEXT');
+  }
+
+  // Partial unique index — only enforced once the row is finalized at
+  // status='completed'. Combines with content-addressed sha256 filenames
+  // to collapse duplicate uploads of identical bytes to a single row.
+  db.exec(
+    `CREATE UNIQUE INDEX IF NOT EXISTS recordings_filepath_completed_uniq
+     ON recordings(filepath) WHERE status='completed'`
+  );
+
+  // --- Settings table + default_retention_days seed ---
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `);
+  db.exec(
+    `INSERT OR IGNORE INTO settings (key, value) VALUES ('default_retention_days', '7')`
+  );
+
+  // --- One-time backfill — populate delete_after for existing rows using the
+  // seeded default_retention_days so the first cleanup sweep clears most of
+  // the backlog. Safe to re-run: WHERE delete_after IS NULL guard skips already-set rows.
+  const backfillDays = (db
+    .prepare(`SELECT value FROM settings WHERE key='default_retention_days'`)
+    .get() as { value: string } | undefined)?.value ?? '7';
+  db.exec(
+    `UPDATE recordings
+     SET delete_after = datetime(created_at, '+' || ${JSON.stringify(backfillDays)} || ' days')
+     WHERE delete_after IS NULL AND created_at IS NOT NULL`
+  );
 }
