@@ -69,7 +69,23 @@ function runMigrations(db: Database.Database): void {
     db.exec('ALTER TABLE recordings ADD COLUMN kept_at TEXT');
   }
 
-  // Partial unique index — only enforced once the row is finalized at
+  // Dedup existing rows BEFORE adding the partial unique index; idempotent.
+  // The live DB accumulated duplicate (filepath, status='completed') rows
+  // before the partial unique index existed (chunk assembly + double-poll
+  // created dupes). CREATE UNIQUE INDEX throws SQLITE_CONSTRAINT_UNIQUE on
+  // pre-existing duplicates, so collapse to the oldest row per filepath first.
+  // Naturally idempotent: when no duplicates remain, the DELETE is a no-op.
+  db.exec(
+    `DELETE FROM recordings
+     WHERE id NOT IN (
+       SELECT MIN(id) FROM recordings
+       WHERE filepath IS NOT NULL AND status = 'completed'
+       GROUP BY filepath
+     )
+     AND filepath IS NOT NULL AND status = 'completed'`
+  );
+
+// Partial unique index — only enforced once the row is finalized at
   // status='completed'. Combines with content-addressed sha256 filenames
   // to collapse duplicate uploads of identical bytes to a single row.
   db.exec(
