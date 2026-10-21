@@ -65,10 +65,7 @@ export default function TranscriptPage() {
       }
     };
 
-    // Initial poll
-    pollTranscript();
-
-    // Poll every 3 seconds
+    // Poll every 3 seconds (no standalone initial fire — first poll happens 3s after mount)
     intervalId = setInterval(pollTranscript, 3000);
 
     return () => {

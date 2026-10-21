@@ -64,6 +64,11 @@ export interface RecordingMetadata {
   recorded_at?: string;      // ISO string from audio file metadata (music-metadata); null if not embedded
   transcribed_at?: string;   // ISO string set when AssemblyAI transcription status becomes 'completed'
   speaker_names?: Record<string, string>;  // original speaker label -> custom display name
+  // Retention state (added by retention plan)
+  pinned?: number;             // 0 | 1 (SQLite INTEGER)
+  pinned_until?: string | null;
+  delete_after?: string | null;
+  kept_at?: string | null;
 }
 
 import { z } from 'zod';

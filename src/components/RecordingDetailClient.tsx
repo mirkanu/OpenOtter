@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { ExportButton } from "@/components/ExportButton";
+import { KeepLongerButton } from "@/components/KeepLongerButton";
 import SyncedTranscript from "@/components/SyncedTranscript";
 import type { RecordingMetadata } from "@/lib/types";
 
@@ -49,6 +50,8 @@ export default function RecordingDetailClient({
         </div>
         {/* Export button per D-13 — always reflects live speakerNames state */}
         <ExportButton recording={{ ...recording, speaker_names: speakerNames }} />
+        {/* Keep-longer pin button — extends delete_after by 30 days per click */}
+        <KeepLongerButton recordingId={recordingId} pinned={Boolean(recording.pinned)} />
       </section>
 
       {/* Synced transcript + audio player */}

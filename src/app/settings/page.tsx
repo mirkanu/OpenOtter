@@ -1,0 +1,28 @@
+import { getStorageStats } from "@/lib/vercel-blob";
+import { getDatabase } from "@/lib/database";
+import { SettingsForm } from "@/components/SettingsForm";
+
+export const dynamic = "force-dynamic";
+
+// CRITICAL: this file is a SERVER component (no 'use client').
+// getStorageStats() uses fs/promises and cannot be imported into a client
+// component. The server shell fetches the data and passes it as props to
+// the client form below.
+export default async function SettingsPage() {
+  const db = getDatabase();
+  const row = db
+    .prepare("SELECT value FROM settings WHERE key = 'default_retention_days'")
+    .get() as { value: string } | undefined;
+  const initialRetentionDays = parseInt(row?.value ?? "7", 10);
+  const initialStats = await getStorageStats();
+
+  return (
+    <main className="container mx-auto p-6">
+      <h1 className="text-2xl font-semibold mb-6">Settings</h1>
+      <SettingsForm
+        initialRetentionDays={initialRetentionDays}
+        initialStats={initialStats}
+      />
+    </main>
+  );
+}

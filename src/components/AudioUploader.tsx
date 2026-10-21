@@ -152,8 +152,9 @@ export default function AudioUploader({ onUploadComplete }: AudioUploaderProps) 
           }
         };
 
-        // Add initial delay to let Safari's network stack recover after large XHR upload
-        setTimeout(poll, 10000);
+        // Add a small grace delay so Safari's network stack settles after the XHR
+        // without making the user stare at a frozen page for 10s on iOS.
+        setTimeout(poll, 500);
       });
 
       setProcessing(false);
