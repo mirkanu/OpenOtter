@@ -4,7 +4,7 @@ milestone: v2
 milestone_name: integrations
 current_phase: 02
 status: planning_next_milestone
-last_updated: "2026-06-11T22:30:00.000Z"
+last_updated: "2026-10-21T13:25:00.000Z"
 progress:
   total_phases: 8
   completed_phases: 4
@@ -71,15 +71,16 @@ None identified yet.
 
 ### Quick Tasks Completed
 
-| # | Description | Date | Commit | Directory |
-|---|-------------|------|--------|-----------|
-| 260609-ux1 | Implement local Hetzner filesystem storage solution (replacing Vercel Blob) | 2026-06-09 | 4e57cdc | [260609-ux1-implement-local-hetzner-filesystem-stora](./quick/260609-ux1-implement-local-hetzner-filesystem-stora/) |
-| 260611-cyx | Restore Phase 1.5 plans from Vercel Postgres back to SQLite + local filesystem, and fix ROADMAP.md Vercel references | 2026-06-11 | 970d462 | [260611-cyx-restore-phase-1-5-plans-from-vercel-post](./quick/260611-cyx-restore-phase-1-5-plans-from-vercel-post/) |
-| 260717-fmf | Add a simple UI way to permanently re-name Speaker A, Speaker B etc when viewing an existing transcription | 2026-07-17 | a5d82d8 | [260717-fmf-add-a-simple-ui-way-to-permanently-re-na](./quick/260717-fmf-add-a-simple-ui-way-to-permanently-re-na/) |
-| 260717-go8 | Redesign speaker renaming as a speaker list at top of transcript with name fields + apply button | 2026-07-17 | 6043519 | [260717-go8-redesign-speaker-renaming-as-a-speaker-l](./quick/260717-go8-redesign-speaker-renaming-as-a-speaker-l/) |
-| 260717-ha7 | Fix Export button using stale speaker names — now reflects renames applied via Speakers panel without reload | 2026-07-17 | e1340df | [260717-ha7-fix-export-button-using-stale-speaker-na](./quick/260717-ha7-fix-export-button-using-stale-speaker-na/) |
-| 260618-m4a | Fix m4a upload rejection: remove 50MB cap from isValidAudioFile (size checked separately in AudioUploader); add .mp4 extension | 2026-06-18 | ee799e9 | — |
-| 260618-prg | Real upload progress via XHR; transcript page shows queued/processing states with elapsed timer and animated bar | 2026-06-18 | b8f717d | — |
+| # | Description | Date | Commit | Status | Directory |
+|---|-------------|------|--------|--------|-----------|
+| 260609-ux1 | Implement local Hetzner filesystem storage solution (replacing Vercel Blob) | 2026-06-09 | 4e57cdc | | [260609-ux1-implement-local-hetzner-filesystem-stora](./quick/260609-ux1-implement-local-hetzner-filesystem-stora/) |
+| 260611-cyx | Restore Phase 1.5 plans from Vercel Postgres back to SQLite + local filesystem, and fix ROADMAP.md Vercel references | 2026-06-11 | 970d462 | | [260611-cyx-restore-phase-1-5-plans-from-vercel-post](./quick/260611-cyx-restore-phase-1-5-plans-from-vercel-post/) |
+| 260717-fmf | Add a simple UI way to permanently re-name Speaker A, Speaker B etc when viewing an existing transcription | 2026-07-17 | a5d82d8 | | [260717-fmf-add-a-simple-ui-way-to-permanently-re-na](./quick/260717-fmf-add-a-simple-ui-way-to-permanently-re-na/) |
+| 260717-go8 | Redesign speaker renaming as a speaker list at top of transcript with name fields + apply button | 2026-07-17 | 6043519 | | [260717-go8-redesign-speaker-renaming-as-a-speaker-l](./quick/260717-go8-redesign-speaker-renaming-as-a-speaker-l/) |
+| 260717-ha7 | Fix Export button using stale speaker names — now reflects renames applied via Speakers panel without reload | 2026-07-17 | e1340df | | [260717-ha7-fix-export-button-using-stale-speaker-na](./quick/260717-ha7-fix-export-button-using-stale-speaker-na/) |
+| 260618-m4a | Fix m4a upload rejection: remove 50MB cap from isValidAudioFile (size checked separately in AudioUploader); add .mp4 extension | 2026-06-18 | ee799e9 | | — |
+| 260618-prg | Real upload progress via XHR; transcript page shows queued/processing states with elapsed timer and animated bar | 2026-06-18 | b8f717d | | — |
+| 261021-d8r | Audio file retention (7-day default, configurable) + upload dedup fix — content-addressed sha256 filenames, dedup racing transcript polls, 7d retention with settings-editable default, pin button, /settings page, daily cron via /api/cron/cleanup | 2026-10-21 | ab1acb5 | Verified | [261021-d8r-audio-file-retention-7-day-default-confi](./quick/261021-d8r-audio-file-retention-7-day-default-confi/) |
 
 ### Todos
 
@@ -91,14 +92,14 @@ None identified yet.
 
 ## Session Continuity
 
-**Last Session:** 2026-06-11T19:06:40.434Z
-**What Was Done:** Phase 1.5 (Recording Management) fully executed and verified. Fixed three production bugs discovered during UAT: (1) missing `filename` field in `/api/transcribe` request body causing Zod validation failure; (2) `ASSEMBLYAI_API_KEY` not propagating from env_file — added explicitly to ecosystem.config.js env block; (3) transcript page not passing `filename`/`filepath` as URL query params, so `saveRecording()` was never called on poll completion. Also fixed `formatDuration` in RecordingCard treating seconds as milliseconds (showing 0:00). Full pipeline verified end-to-end: upload → AssemblyAI transcription → SQLite save → recordings list → audio player + transcript display.
+**Last Session:** 2026-10-21T13:25:00.000Z
+**What Was Done:** Quick task `261021-d8r` (audio file retention + upload dedup fix) executed through `/gsd-quick --validate`. Shipped: sha256 content-addressed upload filenames (Bug 1 — kills 12× duplicate Fir_Park_13 copies); dropped immediate `pollTranscript()` call + UNIQUE partial index on recordings(filepath) (Bug 2 — kills 2× duplicate DB rows); schema migration adding `pinned`/`pinned_until`/`delete_after`/`kept_at` + new `settings` table with seed + backfill; daily cleanup route `/api/cron/cleanup` guarded by `x-cron-secret`; pin button (KeepLongerButton) extending delete_after by +30d per click with auto-expiry after 30d; settings page at `/settings` with editable retention; nav gear in StickyHeader; `CRON_DOC.md` documenting the Cloudflare Cron Trigger setup (service token + 3 custom headers to bypass Cloudflare Access). Went through 3 verification rounds (V1 found 2 blockers from initial plan, V2 found 1 new blocker from one of V1's fixes + 2 warnings + 2 nits, V3 passed cleanly with 105/106 assertions). Final state: 9 atomic commits on master, `npm run type-check` clean, idempotent migration verified (dedup 59→39 completed rows on live-DB snapshot, re-runs are no-ops).
 
 **Next Steps:**
 
-1. Plan Phase 1.6 — MVP Mobile UI (iPhone Safari optimisation)
-2. Plan Phase 1.7 — Hetzner Deployment (Cloudflare Tunnel + Access)
-3. Then Milestone 2: Notion Integration, AI Summarization, Notifications
+1. **Operator action required**: configure the Cloudflare Cron Trigger dashboard setup described in `CRON_DOC.md` at the project root — one-time setup (create service token + add Access policy + create Cron Trigger with the 3 custom headers). Until then, the cleanup route is unreachable from outside the tunnel.
+2. `pm2 restart openotter` to apply the migration. First boot will dedup 20 phantom DB rows (59→39) and backfill `delete_after` for all existing rows (most are well past 7d, so first cron run will reclaim ~4.7 GB of audio).
+3. Then Milestone 2: Notion Integration, AI Summarization, Notifications (Phases 2-5 per ROADMAP).
 
 **Context for Next Session:**
 
