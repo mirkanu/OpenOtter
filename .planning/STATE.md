@@ -97,9 +97,10 @@ None identified yet.
 
 **Next Steps:**
 
-1. **Operator action required**: configure the Cloudflare Cron Trigger dashboard setup described in `CRON_DOC.md` at the project root — one-time setup (create service token + add Access policy + create Cron Trigger with the 3 custom headers). Until then, the cleanup route is unreachable from outside the tunnel.
-2. `pm2 restart openotter` to apply the migration. First boot will dedup 20 phantom DB rows (59→39) and backfill `delete_after` for all existing rows (most are well past 7d, so first cron run will reclaim ~4.7 GB of audio).
-3. Then Milestone 2: Notion Integration, AI Summarization, Notifications (Phases 2-5 per ROADMAP).
+1. **Live on otter.gsdlabs.dev** — built, restarted, served. First cleanup run on boot reclaimed 36 stale rows + 16 orphan files (~4.5 GB). Subsequent runs (cron at `0 4 * * *`) delete anything past `delete_after` (default 7 days, configurable via `/settings`).
+2. The cron schedule (local Hetzner, not Cloudflare) is installed in claude's crontab: `0 4 * * * /bin/bash -c ". /home/services/.env.production 2>/dev/null && curl -sS -X POST -H \"x-cron-secret: \$CRON_SECRET\" http://localhost:3009/api/cron/cleanup" >> /home/services/OpenOtter/logs/cron-cleanup.log 2>&1`. Logs land in `/home/services/OpenOtter/logs/cron-cleanup.log`.
+3. UI additions are live: gear icon in the StickyHeader (routes to `/settings`), `Keep longer` button on each recording detail page. Refresh once if the browser cache is stale.
+4. Then Milestone 2: Notion Integration, AI Summarization, Notifications (Phases 2-5 per ROADMAP).
 
 **Context for Next Session:**
 
