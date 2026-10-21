@@ -4,10 +4,15 @@ import { getDatabase } from "@/lib/database";
 export const dynamic = "force-dynamic";
 
 // POST /api/recordings/[id]/pin — keep this recording for at least 30 more
-// days. Sets pinned=1 and ensures delete_after is at least now+30 days.
-// Does NOT shrink an already-further delete_after so re-pinning is a no-op
-// for the cutoff (but does refresh kept_at so the operator can see when
-// the user last asked to keep it).
+// days. On every click:
+//   - sets pinned = 1
+//   - writes pinned_until = now + 30 days (so the UI can read it back and
+//     auto-disable once the pin expires)
+//   - refreshes kept_at = now (operator sees when the user last asked)
+//   - ensures delete_after is at least now+30 days (never shrinks a row
+//     already kept further out)
+// delete_after's CASE is monotonic — repeat clicks at any cadence land at
+// now+30 days, never earlier.
 export async function POST(
   _request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -22,9 +27,11 @@ export async function POST(
     .prepare(
       `UPDATE recordings
        SET pinned = 1,
+           pinned_until = datetime('now', '+30 days'),
            kept_at = datetime('now'),
            delete_after = CASE
-             WHEN delete_after IS NULL OR delete_after < datetime('now', '+30 days')
+             WHEN delete_after IS NULL
+               OR delete_after < datetime('now', '+30 days')
                THEN datetime('now', '+30 days')
              ELSE delete_after
            END,

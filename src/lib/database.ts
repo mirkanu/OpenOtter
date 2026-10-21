@@ -69,12 +69,39 @@ function runMigrations(db: Database.Database): void {
     db.exec('ALTER TABLE recordings ADD COLUMN kept_at TEXT');
   }
 
-  // Partial unique index — only enforced once the row is finalized at
-  // status='completed'. Combines with content-addressed sha256 filenames
-  // to collapse duplicate uploads of identical bytes to a single row.
+  // Dedup existing rows BEFORE adding the partial unique index; idempotent.
+  // The live DB accumulated duplicate (filepath, status IN ('completed',
+  // 'error')) rows before the partial unique index existed (chunk assembly
+  // + double-poll created dupes). CREATE UNIQUE INDEX throws
+  // SQLITE_CONSTRAINT_UNIQUE on pre-existing duplicates, so collapse to
+  // the oldest row per filepath first. Naturally idempotent: when no
+  // duplicates remain, the DELETE is a no-op.
   db.exec(
-    `CREATE UNIQUE INDEX IF NOT EXISTS recordings_filepath_completed_uniq
-     ON recordings(filepath) WHERE status='completed'`
+    `DELETE FROM recordings
+     WHERE id NOT IN (
+       SELECT MIN(id) FROM recordings
+       WHERE filepath IS NOT NULL
+         AND status IN ('completed', 'error')
+       GROUP BY filepath
+     )
+     AND filepath IS NOT NULL
+     AND status IN ('completed', 'error')`
+  );
+
+// Partial unique index covering BOTH completed (successful transcript)
+  // and error (failed job) rows. saveRecording() persists both paths —
+  // /api/transcribe/[jobId] writes error rows too when a job fails — so
+  // the index must cover both, otherwise repeated polls of a failed
+  // transcript create duplicate DB rows. Combines with content-addressed
+  // sha256 filenames to collapse duplicate uploads to a single row.
+  // Drop the older completed-only index first; it is a partial index
+  // with a different WHERE clause so it has to go by name (no
+  // IF NOT EXISTS equivalent applies).
+  db.exec(`DROP INDEX IF EXISTS recordings_filepath_completed_uniq`);
+  db.exec(
+    `CREATE UNIQUE INDEX IF NOT EXISTS recordings_filepath_uniq
+     ON recordings(filepath)
+     WHERE status IN ('completed', 'error') AND filepath IS NOT NULL`
   );
 
   // --- Settings table + default_retention_days seed ---

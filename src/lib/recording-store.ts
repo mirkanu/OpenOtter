@@ -25,9 +25,25 @@ export function saveRecording(
   // then returns the id of the existing completed row instead of creating
   // a duplicate. Combines with content-addressed sha256 filenames to collapse
   // duplicate uploads to a single row.
+  //
+  // delete_after is computed from the configured default_retention_days so
+  // retention applies to every NEW upload, not just the one-shot backfilled
+  // backlog. Computed inline via subquery against the settings table so a
+  // single prepared statement handles it (no separate read).
   const stmt = db.prepare(`
-    INSERT OR IGNORE INTO recordings (id, filename, filepath, status, audio_duration, confidence, speaker_count, utterances_json, file_created_at, recorded_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT OR IGNORE INTO recordings (
+      id, filename, filepath, status,
+      audio_duration, confidence, speaker_count, utterances_json,
+      file_created_at, recorded_at,
+      created_at, updated_at,
+      delete_after
+    ) VALUES (
+      ?, ?, ?, ?,
+      ?, ?, ?, ?,
+      ?, ?,
+      datetime('now'), datetime('now'),
+      datetime('now', '+' || (SELECT value FROM settings WHERE key='default_retention_days') || ' days')
+    )
   `);
 
   stmt.run(
