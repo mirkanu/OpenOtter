@@ -165,3 +165,17 @@ Do not make direct repo edits outside a GSD workflow unless the user explicitly 
 > Profile not yet configured. Run `/gsd-profile-user` to generate your developer profile.
 > This section is managed by `generate-claude-profile` -- do not edit manually.
 <!-- GSD:profile-end -->
+
+<!-- Stack (auto-managed by GSD Dashboard — do not edit manually) -->
+## Stack (auto-managed)
+
+| Service | Key / Reference | Purpose |
+|---------|-----------------|---------|
+| Umami | `OPENOTTER_UMAMI_WEBSITE_ID` | Analytics (umami.gsdlabs.dev) |
+| BetterStack | monitor: `gsd-OpenOtter` | Uptime monitoring |
+| Cloudflare R2 | bucket: `gsd-openotter` | Storage |
+| Sentry | `OPENOTTER_SENTRY_DSN` | Error tracking (sentry.io) |
+| Telegram | `POST http://localhost:4820/api/services/telegram/send-file` | File push to owner's Telegram |
+
+*Last updated: 2026-07-25T09:16:34.354Z — updated automatically on each stage transition.*
+<!-- /Stack -->
