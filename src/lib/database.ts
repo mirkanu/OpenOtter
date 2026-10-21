@@ -95,9 +95,13 @@ function runMigrations(db: Database.Database): void {
   const backfillDays = (db
     .prepare(`SELECT value FROM settings WHERE key='default_retention_days'`)
     .get() as { value: string } | undefined)?.value ?? '7';
+  // Escape single quotes inside the literal (the value can only contain
+  // digits after migration parsing, but be safe), then wrap in single quotes
+  // — SQLite rejects double-quoted strings as unknown column names.
+  const backfillLiteral = "'" + String(backfillDays).replace(/'/g, "''") + "'";
   db.exec(
     `UPDATE recordings
-     SET delete_after = datetime(created_at, '+' || ${JSON.stringify(backfillDays)} || ' days')
+     SET delete_after = datetime(created_at, '+' || ${backfillLiteral} || ' days')
      WHERE delete_after IS NULL AND created_at IS NOT NULL`
   );
 }
