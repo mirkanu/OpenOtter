@@ -9,7 +9,10 @@ import type { TranscriptUtterance } from '@/lib/types';
 
 interface SyncedTranscriptProps {
   recordingId: string;
-  audioUrl: string; // proxy URL, e.g. /api/audio/{id}
+  // Empty string when the audio file is gone (audio_expired=1). The audio
+  // player is skipped in that case so the transcript remains usable and we
+  // do not emit a 404 audio request to /api/audio/{id}.
+  audioUrl: string; // proxy URL, e.g. /api/audio/{id} — pass "" if expired
   utterances: TranscriptUtterance[];
   initialSpeakerNames: Record<string, string>;
   onRenamed?: (names: Record<string, string>) => void;
@@ -136,11 +139,18 @@ export default function SyncedTranscript({ recordingId, audioUrl, utterances, in
 
   return (
     <div className="space-y-6">
-      <AudioPlayer
-        ref={audioPlayerRef}
-        audioUrl={audioUrl}
-        onTimeUpdate={handleTimeUpdate}
-      />
+      {/* AudioPlayer is conditionally rendered so the transcript remains
+          usable for recordings whose audio file was deleted by retention
+          cleanup (audio_expired=1). When audioUrl is empty we do not mount
+          an <audio> element pointing at /api/audio/{id} — that would emit
+          a 404 and a browser console error on every detail page load. */}
+      {audioUrl && (
+        <AudioPlayer
+          ref={audioPlayerRef}
+          audioUrl={audioUrl}
+          onTimeUpdate={handleTimeUpdate}
+        />
+      )}
 
       <div className="space-y-3 rounded-lg border p-3">
         <h3 className="text-sm font-medium">Speakers</h3>
