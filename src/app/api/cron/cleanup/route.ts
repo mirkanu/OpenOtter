@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { readdir, stat, unlink } from "fs/promises";
+import { existsSync } from "fs";
 import path from "path";
 import { getDatabase } from "@/lib/database";
-import { deleteFile } from "@/lib/vercel-blob";
 import { UPLOAD_DIR } from "@/lib/upload-paths";
 
 export const dynamic = "force-dynamic";
@@ -28,26 +28,52 @@ export async function POST(request: NextRequest) {
   // recording is exempt from cleanup only WHILE that window is open. Filtering
   // on the sticky `pinned` flag instead would exempt a once-pinned row forever,
   // because nothing ever resets it to 0.
+  //
+  // Pass 1 deletes only audio files and marks the row audio_expired=1.
+  // Transcript data (utterances, speakers, dates, confidence) is preserved
+  // because the user wants transcripts permanent — only the bulky audio
+  // blobs are disposable. The pre-2026-10-21 version of this route dropped
+  // the entire row along with the audio file and lost ~36 transcripts in its
+  // first boot run.
+  //
+  // The `audio_expired = 0` filter makes Pass 1 idempotent: already-expired
+  // rows are skipped on every subsequent cron hit (no re-unlink).
   const stale = db
     .prepare(
       `SELECT id, filepath FROM recordings
        WHERE (pinned_until IS NULL OR pinned_until < datetime('now'))
          AND delete_after IS NOT NULL
-         AND delete_after < datetime('now')`
+         AND delete_after < datetime('now')
+         AND (audio_expired IS NULL OR audio_expired = 0)`
     )
     .all() as Array<{ id: string; filepath: string }>;
 
-  let deletedRows = 0;
+  let expiredRows = 0;
   for (const row of stale) {
-    if (row.filepath) {
-      try {
-        await deleteFile(row.filepath);
-      } catch (e) {
-        console.warn(`[cleanup] unlink failed for ${row.filepath}:`, e);
+    if (!row.filepath) continue;
+    try {
+      // Raw fs.unlink — throws on failure (including ENOENT). Using
+      // deleteFile() here would silently swallow every error and the row
+      // could be flipped to audio_expired=1 even when the file never went
+      // away (file leaks forever; UI hides a still-playable file).
+      await unlink(row.filepath);
+    } catch (e: any) {
+      if (e?.code !== "ENOENT") {
+        console.warn(`[cleanup] pass1 unlink failed ${row.filepath}: ${e?.message ?? e}`);
+        continue; // do NOT mark expired; retry next run
       }
+      // ENOENT: file is already gone — fall through to the UPDATE.
     }
-    db.prepare("DELETE FROM recordings WHERE id = ?").run(row.id);
-    deletedRows++;
+    if (!existsSync(row.filepath)) {
+      db.prepare(
+        "UPDATE recordings SET audio_expired = 1, updated_at = datetime('now') WHERE id = ?"
+      ).run(row.id);
+      expiredRows++;
+    } else {
+      console.warn(
+        `[cleanup] pass1 unlink did not remove file ${row.filepath} — leaving audio_expired unchanged`
+      );
+    }
   }
 
   // --- Pass 2: orphan files in UPLOAD_DIR. ---
@@ -97,7 +123,7 @@ export async function POST(request: NextRequest) {
 
   const durationMs = Date.now() - start;
   console.log(
-    `[cleanup] done in ${durationMs}ms — ${deletedRows} rows, ${deletedFiles} files`
+    `[cleanup] done in ${durationMs}ms — ${expiredRows} rows expired, ${deletedFiles} files`
   );
-  return NextResponse.json({ ok: true, deletedRows, deletedFiles, durationMs });
+  return NextResponse.json({ ok: true, expiredRows, deletedFiles, durationMs });
 }

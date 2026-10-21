@@ -69,6 +69,10 @@ export interface RecordingMetadata {
   pinned_until?: string | null;
   delete_after?: string | null;
   kept_at?: string | null;
+  audio_expired?: number;      // 0 | 1; 1 means the audio file has been unlinked
+                                // by /api/cron/cleanup and the row keeps only
+                                // the transcript (utterances, speakers, dates,
+                                // confidence) for permanent reference.
 }
 
 import { z } from 'zod';

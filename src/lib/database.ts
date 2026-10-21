@@ -68,6 +68,12 @@ function runMigrations(db: Database.Database): void {
   if (!names.has('kept_at')) {
     db.exec('ALTER TABLE recordings ADD COLUMN kept_at TEXT');
   }
+  if (!names.has('audio_expired')) {
+    // Set by /api/cron/cleanup after it unlinks the audio file; preserved so
+    // the UI can show an "Audio expired" state and route /api/audio/<id>
+    // straight to 404 without retrying the filesystem. Idempotent ALTER.
+    db.exec('ALTER TABLE recordings ADD COLUMN audio_expired INTEGER DEFAULT 0');
+  }
 
   // Dedup existing rows BEFORE adding the partial unique index; idempotent.
   // The live DB accumulated duplicate (filepath, status IN ('completed',
