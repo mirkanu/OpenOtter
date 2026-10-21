@@ -76,19 +76,36 @@ function runMigrations(db: Database.Database): void {
   // SQLITE_CONSTRAINT_UNIQUE on pre-existing duplicates, so collapse to
   // the oldest row per filepath first. Naturally idempotent: when no
   // duplicates remain, the DELETE is a no-op.
+  //
+  // The survivor is the earliest created_at, with rowid breaking ties.
+  // An earlier version used MIN(id), but id is a nanoid — random, not
+  // time-ordered — so that picked the lexicographically smallest id, which is
+  // only coincidentally the oldest row. ROW_NUMBER keeps the whole thing to a
+  // single pass instead of the O(n^2) correlated-subquery form.
+  //
+  // PARTITION BY filepath (not filepath, status) is deliberate and required:
+  // the index below is UNIQUE on filepath alone across both statuses, so the
+  // dedup must collapse to one row per filepath or CREATE UNIQUE INDEX throws
+  // on the second surviving row. Rows whose created_at is NULL sort first in
+  // SQLite and are therefore treated as the oldest; created_at carries a
+  // DEFAULT of datetime('now') so this does not arise in practice.
   db.exec(
     `DELETE FROM recordings
-     WHERE id NOT IN (
-       SELECT MIN(id) FROM recordings
-       WHERE filepath IS NOT NULL
-         AND status IN ('completed', 'error')
-       GROUP BY filepath
-     )
-     AND filepath IS NOT NULL
-     AND status IN ('completed', 'error')`
+     WHERE rowid IN (
+       SELECT rowid FROM (
+         SELECT rowid,
+                ROW_NUMBER() OVER (
+                  PARTITION BY filepath
+                  ORDER BY created_at ASC, rowid ASC
+                ) AS rn
+         FROM recordings
+         WHERE filepath IS NOT NULL
+           AND status IN ('completed', 'error')
+       ) WHERE rn > 1
+     )`
   );
 
-// Partial unique index covering BOTH completed (successful transcript)
+  // Partial unique index covering BOTH completed (successful transcript)
   // and error (failed job) rows. saveRecording() persists both paths —
   // /api/transcribe/[jobId] writes error rows too when a job fails — so
   // the index must cover both, otherwise repeated polls of a failed
