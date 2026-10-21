@@ -31,7 +31,9 @@ export function saveRecording(
   // delete_after is computed from the configured default_retention_days so
   // retention applies to every NEW upload, not just the one-shot backfilled
   // backlog. Computed inline via subquery against the settings table so a
-  // single prepared statement handles it (no separate read).
+  // single prepared statement handles it (no separate read). COALESCE falls
+  // back to 7 days: without it a missing settings row makes the whole
+  // expression NULL, which silently disables retention for that row.
   const stmt = db.prepare(`
     INSERT OR IGNORE INTO recordings (
       id, filename, filepath, status,
@@ -44,7 +46,7 @@ export function saveRecording(
       ?, ?, ?, ?,
       ?, ?,
       datetime('now'), datetime('now'),
-      datetime('now', '+' || (SELECT value FROM settings WHERE key='default_retention_days') || ' days')
+      datetime('now', '+' || COALESCE((SELECT value FROM settings WHERE key='default_retention_days'), '7') || ' days')
     )
   `);
 
@@ -103,7 +105,7 @@ export function saveRecording(
          audio_duration = ?, confidence = ?, speaker_count = ?,
          utterances_json = ?, file_created_at = ?, recorded_at = ?,
          transcribed_at = datetime('now'),
-         delete_after = datetime('now', '+' || (SELECT value FROM settings WHERE key='default_retention_days') || ' days')
+         delete_after = datetime('now', '+' || COALESCE((SELECT value FROM settings WHERE key='default_retention_days'), '7') || ' days')
        WHERE id = ?`
     ).run(
       filename,
