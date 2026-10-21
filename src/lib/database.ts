@@ -36,7 +36,7 @@ export function getDatabase(): Database.Database {
   return db;
 }
 
-// Idempotent migration: adds the three date columns if they don't already exist.
+// Idempotent migration: adds columns / indexes / tables if they don't already exist.
 // SQLite ALTER TABLE ADD COLUMN is O(1) and safe on tables with existing rows
 // as long as columns are nullable (no NOT NULL without a DEFAULT).
 function runMigrations(db: Database.Database): void {
@@ -54,4 +54,98 @@ function runMigrations(db: Database.Database): void {
   if (!names.has('speaker_names_json')) {
     db.exec('ALTER TABLE recordings ADD COLUMN speaker_names_json TEXT');
   }
+
+  // --- Retention columns (added by 261021-d8r) ---
+  if (!names.has('pinned')) {
+    db.exec('ALTER TABLE recordings ADD COLUMN pinned INTEGER DEFAULT 0');
+  }
+  if (!names.has('pinned_until')) {
+    db.exec('ALTER TABLE recordings ADD COLUMN pinned_until TEXT');
+  }
+  if (!names.has('delete_after')) {
+    db.exec('ALTER TABLE recordings ADD COLUMN delete_after TEXT');
+  }
+  if (!names.has('kept_at')) {
+    db.exec('ALTER TABLE recordings ADD COLUMN kept_at TEXT');
+  }
+
+  // Dedup existing rows BEFORE adding the partial unique index; idempotent.
+  // The live DB accumulated duplicate (filepath, status IN ('completed',
+  // 'error')) rows before the partial unique index existed (chunk assembly
+  // + double-poll created dupes). CREATE UNIQUE INDEX throws
+  // SQLITE_CONSTRAINT_UNIQUE on pre-existing duplicates, so collapse to
+  // the oldest row per filepath first. Naturally idempotent: when no
+  // duplicates remain, the DELETE is a no-op.
+  //
+  // The survivor is the earliest created_at, with rowid breaking ties.
+  // An earlier version used MIN(id), but id is a nanoid — random, not
+  // time-ordered — so that picked the lexicographically smallest id, which is
+  // only coincidentally the oldest row. ROW_NUMBER keeps the whole thing to a
+  // single pass instead of the O(n^2) correlated-subquery form.
+  //
+  // PARTITION BY filepath (not filepath, status) is deliberate and required:
+  // the index below is UNIQUE on filepath alone across both statuses, so the
+  // dedup must collapse to one row per filepath or CREATE UNIQUE INDEX throws
+  // on the second surviving row. Rows whose created_at is NULL sort first in
+  // SQLite and are therefore treated as the oldest; created_at carries a
+  // DEFAULT of datetime('now') so this does not arise in practice.
+  db.exec(
+    `DELETE FROM recordings
+     WHERE rowid IN (
+       SELECT rowid FROM (
+         SELECT rowid,
+                ROW_NUMBER() OVER (
+                  PARTITION BY filepath
+                  ORDER BY created_at ASC, rowid ASC
+                ) AS rn
+         FROM recordings
+         WHERE filepath IS NOT NULL
+           AND status IN ('completed', 'error')
+       ) WHERE rn > 1
+     )`
+  );
+
+  // Partial unique index covering BOTH completed (successful transcript)
+  // and error (failed job) rows. saveRecording() persists both paths —
+  // /api/transcribe/[jobId] writes error rows too when a job fails — so
+  // the index must cover both, otherwise repeated polls of a failed
+  // transcript create duplicate DB rows. Combines with content-addressed
+  // sha256 filenames to collapse duplicate uploads to a single row.
+  // Drop the older completed-only index first; it is a partial index
+  // with a different WHERE clause so it has to go by name (no
+  // IF NOT EXISTS equivalent applies).
+  db.exec(`DROP INDEX IF EXISTS recordings_filepath_completed_uniq`);
+  db.exec(
+    `CREATE UNIQUE INDEX IF NOT EXISTS recordings_filepath_uniq
+     ON recordings(filepath)
+     WHERE status IN ('completed', 'error') AND filepath IS NOT NULL`
+  );
+
+  // --- Settings table + default_retention_days seed ---
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `);
+  db.exec(
+    `INSERT OR IGNORE INTO settings (key, value) VALUES ('default_retention_days', '7')`
+  );
+
+  // --- One-time backfill — populate delete_after for existing rows using the
+  // seeded default_retention_days so the first cleanup sweep clears most of
+  // the backlog. Safe to re-run: WHERE delete_after IS NULL guard skips already-set rows.
+  const backfillDays = (db
+    .prepare(`SELECT value FROM settings WHERE key='default_retention_days'`)
+    .get() as { value: string } | undefined)?.value ?? '7';
+  // Escape single quotes inside the literal (the value can only contain
+  // digits after migration parsing, but be safe), then wrap in single quotes
+  // — SQLite rejects double-quoted strings as unknown column names.
+  const backfillLiteral = "'" + String(backfillDays).replace(/'/g, "''") + "'";
+  db.exec(
+    `UPDATE recordings
+     SET delete_after = datetime(created_at, '+' || ${backfillLiteral} || ' days')
+     WHERE delete_after IS NULL AND created_at IS NOT NULL`
+  );
 }

@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { writeFile, readFile, appendFile, mkdir, rm } from "fs/promises";
+import { writeFile, readFile, mkdir, rm, rename } from "fs/promises";
 import { existsSync } from "fs";
 import path from "path";
+import crypto from "crypto";
+import { randomUUID } from "crypto";
 import { parseBuffer } from "music-metadata";
 import type { UploadResponse } from "@/lib/types";
 import { CHUNK_TMP_DIR, STATUS_DIR, UPLOAD_DIR } from "@/lib/upload-paths";
@@ -22,31 +24,55 @@ async function assembleInBackground(
 ) {
   try {
     await mkdir(UPLOAD_DIR, { recursive: true });
-    const safeFilename = originalFilename.replace(/[^a-zA-Z0-9._-]/g, "_");
-    const destPath = path.join(UPLOAD_DIR, `${Date.now()}-${safeFilename}`);
 
-    console.log(`[chunk] assembling ${totalChunks} chunks → ${destPath}`);
+    // Build a single Buffer from the uploaded chunks to compute sha256 + atomic-write.
+    console.log(`[chunk] reading ${totalChunks} chunks for ${uploadId}`);
+    const buffers: Buffer[] = [];
     for (let i = 0; i < totalChunks; i++) {
       const data = await readFile(path.join(uploadDir, `chunk-${i}`));
-      await appendFile(destPath, data);
-      console.log(`[chunk] appended chunk ${i}`);
+      buffers.push(data);
     }
+    const fullBuffer = Buffer.concat(buffers);
+    const sha256 = crypto.createHash("sha256").update(fullBuffer).digest("hex");
+    const destPath = path.join(UPLOAD_DIR, `${sha256}.m4a`);
+    const tmpPath = path.join(UPLOAD_DIR, `.tmp-${sha256}-${randomUUID()}`);
+
+    // Atomic content-addressed write: rename is idempotent on POSIX.
+    // Loser of a concurrent race discards its tmp file harmlessly.
+    await writeFile(tmpPath, fullBuffer);
+    try {
+      await rename(tmpPath, destPath);
+    } catch (err) {
+      const e = err as NodeJS.ErrnoException;
+      if (e.code === "EEXIST") {
+        // Another concurrent upload of identical bytes won the race — keep its file, drop ours.
+        await rm(tmpPath, { force: true }).catch(() => {});
+      } else {
+        throw err;
+      }
+    }
+    console.log(`[chunk] assembly complete: ${destPath} (sha256=${sha256})`);
 
     // Extract metadata from chunk-0 (headers are at file start)
     let recordedAt: string | null = null;
     try {
-      const firstChunk = await readFile(path.join(uploadDir, "chunk-0"));
+      const firstChunk = buffers[0];
       const metadata = await parseBuffer(firstChunk, { mimeType });
       recordedAt = metadata.common.date ?? null;
     } catch {
       recordedAt = null;
     }
 
-    const result: UploadResponse = { filepath: destPath, filename: originalFilename, fileCreatedAt, recordedAt };
+    const result: UploadResponse & { sha256: string } = {
+      filepath: destPath,
+      filename: originalFilename,
+      fileCreatedAt,
+      recordedAt,
+      sha256,
+    };
 
     // Write status BEFORE cleaning up chunks — status lives in its own dir, safe from cleanup
     await writeFile(statusPath(uploadId), JSON.stringify({ status: "complete", result }));
-    console.log(`[chunk] assembly complete: ${destPath}`);
 
     // Clean up temp chunks (best-effort, non-blocking)
     rm(uploadDir, { recursive: true, force: true }).catch(() => {});

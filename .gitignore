@@ -21,6 +21,13 @@ ecosystem.config.local.js
 # Build artifacts
 tsconfig.tsbuildinfo
 
+# Production data (lives on the Hetzner VPS, never committed)
+# The live SQLite database and its WAL/SHM sidecars, plus uploaded audio.
+# Without this a single `git add .` would stage the entire 4.8 GB uploads/
+# directory and the production DB.
+openotter.db*
+uploads/
+
 # .planning operational history — may contain infra-specific details
 # Keep: ROADMAP.md, PROJECT.md, REQUIREMENTS.md, MILESTONES.md, milestones/, seeds/, notes/, research/, todos/
 .planning/phases/

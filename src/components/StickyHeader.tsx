@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { useState, useEffect } from "react";
 import { useTheme } from "next-themes";
-import { Sun, Moon } from "lucide-react";
+import { Sun, Moon, Settings } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 function DarkModeToggle() {
@@ -40,6 +40,11 @@ export function StickyHeader() {
         </Link>
         <div className="flex items-center gap-2">
           <DarkModeToggle />
+          <Button asChild variant="ghost" size="icon" aria-label="Settings">
+            <Link href="/settings">
+              <Settings className="h-4 w-4" />
+            </Link>
+          </Button>
           <Button asChild size="sm">
             <Link href="/upload">New Transcript</Link>
           </Button>
