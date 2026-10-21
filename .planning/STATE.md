@@ -82,6 +82,7 @@ None identified yet.
 | 260618-prg | Real upload progress via XHR; transcript page shows queued/processing states with elapsed timer and animated bar | 2026-06-18 | b8f717d | | — |
 | 261021-d8r | Audio file retention (7-day default, configurable) + upload dedup fix — content-addressed sha256 filenames, dedup racing transcript polls, 7d retention with settings-editable default, pin button, /settings page, daily cron via /api/cron/cleanup | 2026-10-21 | ab1acb5 | Verified | [261021-d8r-audio-file-retention-7-day-default-confi](./quick/261021-d8r-audio-file-retention-7-day-default-confi/) |
 | 261021-h5f | Fix retention cleanup so it only deletes the audio file — removed `DELETE FROM recordings`, added `audio_expired` flag, UI renders "Audio expired" badge + hidden player + disabled pin button while preserving the transcript | 2026-10-21 | 34a5532 | Verified | [261021-h5f-fix-retention-cleanup-so-it-only-deletes](./quick/261021-h5f-fix-retention-cleanup-so-it-only-deletes/) |
+| 261021-mlt | Persist transcription job metadata at submit time so transcripts survive the user leaving the transcript page — new `pending_jobs` table written by `POST /api/transcribe`, cleared by the poll route, and reconciled by the daily cron (`src/lib/pending-jobs.ts`) | 2026-10-21 | ef79269 | | [261021-mlt-persist-transcription-job-metadata-at-su](./quick/261021-mlt-persist-transcription-job-metadata-at-su/) |
 
 ### Todos
 
@@ -111,8 +112,10 @@ None identified yet.
 - **Unrecoverable data loss (261021-h5f):** 37 transcripts are gone for good — 36 dropped by the 2026-10-21 first cleanup run of `261021-d8r` (before the row-preserving fix landed), plus 1 (Charley Surrey 16 Oct) dropped by an HTTP smoke test that hit the still-old PM2 code just before restart. Live DB now has 2 rows. **Notion restore is not feasible** — Phase 02 of v2 is planned-only, `/api/transcribe/*` makes zero Notion calls, so no OpenOtter pages exist in the Notion workspace to import from. Recovery means re-uploading the source audio from iPhone Voice Memos.
 - **Open threat flags (pre-existing, not introduced by 261021-h5f):** hardcoded `ASSEMBLYAI_API_KEY` + `OPENOTTER_RESEND_API_KEY` in `ecosystem.config.js` (already in git history — rotation is mandatory, not optional), and a `ghp_*` GitHub PAT sitting in `.git/config` via `git remote -v`. Rotate both as a separate dedicated task.
 - Phase 02 (Notion Integration) is planned with 3 plans ready to execute whenever Milestone 2 starts
+- **261021-mlt is merged but NOT deployed.** `pending_jobs` and the reconcile pass are on master but PM2 has not been restarted with them. The daily cron (`0 4 * * *`) still runs the pre-mlt build, so abandoned jobs are not recovered until the app is rebuilt and PM2 restarted. Manual E2E check after restart: upload, navigate off `/transcript/<jobId>` before it finishes, run the cleanup curl, confirm a new card on `/recordings`.
+- **`src/lib/database.ts:99` contains a `DELETE FROM recordings` inside `runMigrations`** — this is the pre-index duplicate collapse that makes `CREATE UNIQUE INDEX recordings_filepath_uniq` possible. It is load-bearing and different from the cleanup route. Do not remove or refactor it. The h5f guard (`grep -c "DELETE FROM recordings" src/app/api/cron/cleanup/route.ts` == 0) is file-scoped and will never catch this one.
 - AssemblyAI audio_duration is in seconds; utterance start/end timestamps are in milliseconds
 
 ---
 
-*Last updated: 2026-06-11*
+*Last updated: 2026-10-21*
