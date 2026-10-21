@@ -17,19 +17,23 @@ export function saveRecording(
     : 0;
 
   const recordingId = nanoid();
+  const status = transcript.status;
+  const utterancesJson = transcript.utterances ? JSON.stringify(transcript.utterances) : null;
 
   // INSERT OR IGNORE relies on the partial unique index
-  // `recordings_filepath_completed_uniq` created by runMigrations — it only
-  // enforces uniqueness on rows where status='completed'. A second INSERT
-  // with the same filepath + 'completed' status is dropped; the function
-  // then returns the id of the existing completed row instead of creating
-  // a duplicate. Combines with content-addressed sha256 filenames to collapse
-  // duplicate uploads to a single row.
+  // `recordings_filepath_uniq` created by runMigrations — it enforces
+  // uniqueness on rows where status IN ('completed', 'error'). A second
+  // INSERT for the same filepath in those statuses is dropped; the function
+  // then reconciles with the existing row instead of creating a duplicate.
+  // Combines with content-addressed sha256 filenames to collapse duplicate
+  // uploads to a single row.
   //
   // delete_after is computed from the configured default_retention_days so
   // retention applies to every NEW upload, not just the one-shot backfilled
   // backlog. Computed inline via subquery against the settings table so a
-  // single prepared statement handles it (no separate read).
+  // single prepared statement handles it (no separate read). COALESCE falls
+  // back to 7 days: without it a missing settings row makes the whole
+  // expression NULL, which silently disables retention for that row.
   const stmt = db.prepare(`
     INSERT OR IGNORE INTO recordings (
       id, filename, filepath, status,
@@ -42,30 +46,83 @@ export function saveRecording(
       ?, ?, ?, ?,
       ?, ?,
       datetime('now'), datetime('now'),
-      datetime('now', '+' || (SELECT value FROM settings WHERE key='default_retention_days') || ' days')
+      datetime('now', '+' || COALESCE((SELECT value FROM settings WHERE key='default_retention_days'), '7') || ' days')
     )
   `);
 
-  stmt.run(
+  const result = stmt.run(
     recordingId,
     filename,
     filepath,
-    transcript.status,
+    status,
     transcript.audio_duration ?? null,
     transcript.confidence ?? null,
     speakerCount,
-    transcript.utterances ? JSON.stringify(transcript.utterances) : null,
+    utterancesJson,
     fileCreatedAt ?? null,
     recordedAt ?? null
   );
 
-  // Return the existing canonical id if a completed row already exists for
-  // this filepath (race or duplicate call). Otherwise return the freshly
-  // generated id we tried to insert.
+  // Row was inserted — it is new, we own the id.
+  if (result.changes > 0) return recordingId;
+
+  // 0 changes: the partial unique index rejected the INSERT because a row for
+  // this filepath already exists in status IN ('completed','error'). The status
+  // list MUST mirror the index predicate exactly, otherwise a bare
+  // `WHERE filepath = ?` cannot use the partial index (SQLite only applies a
+  // partial index when the query predicate implies the index's WHERE clause)
+  // and would miss the conflicting row entirely.
   const existing = db
-    .prepare(`SELECT id FROM recordings WHERE filepath = ? AND status = 'completed' LIMIT 1`)
-    .get(filepath) as { id: string } | undefined;
-  return existing?.id ?? recordingId;
+    .prepare(
+      `SELECT id, status FROM recordings
+       WHERE filepath = ? AND status IN ('completed', 'error') LIMIT 1`
+    )
+    .get(filepath) as { id: string; status: string } | undefined;
+
+  if (!existing) {
+    // Should be unreachable: the only constraint that can make INSERT OR
+    // IGNORE report 0 changes here is the partial unique index we just
+    // matched. Fail loudly rather than return a dangling id.
+    throw new Error(
+      `saveRecording: filepath ${filepath} reported 0 changes but no existing row was found`
+    );
+  }
+
+  // Status transition error -> completed. Because uploads are content-addressed
+  // by sha256, a retry of the same file reuses the identical filepath, so the
+  // index swallows this successful INSERT. Without promoting the existing row
+  // the transcript would never be persisted and the route would return an id
+  // that resolves to nothing. Refresh the transcript-derived columns and give
+  // the now-live recording a fresh retention horizon.
+  //
+  // speaker_names_json is deliberately NOT touched — it is user-entered data
+  // and never derived from the transcript, so a promotion must not clobber it.
+  // created_at is preserved so the row keeps its original ordering.
+  if (existing.status === 'error' && status === 'completed') {
+    db.prepare(
+      `UPDATE recordings SET
+         filename = ?, status = ?, updated_at = datetime('now'),
+         audio_duration = ?, confidence = ?, speaker_count = ?,
+         utterances_json = ?, file_created_at = ?, recorded_at = ?,
+         transcribed_at = datetime('now'),
+         delete_after = datetime('now', '+' || COALESCE((SELECT value FROM settings WHERE key='default_retention_days'), '7') || ' days')
+       WHERE id = ?`
+    ).run(
+      filename,
+      status,
+      transcript.audio_duration ?? null,
+      transcript.confidence ?? null,
+      speakerCount,
+      utterancesJson,
+      fileCreatedAt ?? null,
+      recordedAt ?? null,
+      existing.id
+    );
+  }
+
+  // Otherwise the existing row wins: a completed row is never downgraded to
+  // error, and an identical status is a no-op (idempotent duplicate poll).
+  return existing.id;
 }
 
 export function updateTranscribedAt(id: string, transcribedAt: string): void {

@@ -51,7 +51,7 @@ export default function RecordingDetailClient({
         {/* Export button per D-13 — always reflects live speakerNames state */}
         <ExportButton recording={{ ...recording, speaker_names: speakerNames }} />
         {/* Keep-longer pin button — extends delete_after by 30 days per click */}
-        <KeepLongerButton recordingId={recordingId} pinned={Boolean(recording.pinned)} />
+        <KeepLongerButton recordingId={recordingId} pinnedUntil={recording.pinned_until ?? null} />
       </section>
 
       {/* Synced transcript + audio player */}
