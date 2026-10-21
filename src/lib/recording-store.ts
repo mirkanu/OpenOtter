@@ -18,8 +18,15 @@ export function saveRecording(
 
   const recordingId = nanoid();
 
+  // INSERT OR IGNORE relies on the partial unique index
+  // `recordings_filepath_completed_uniq` created by runMigrations — it only
+  // enforces uniqueness on rows where status='completed'. A second INSERT
+  // with the same filepath + 'completed' status is dropped; the function
+  // then returns the id of the existing completed row instead of creating
+  // a duplicate. Combines with content-addressed sha256 filenames to collapse
+  // duplicate uploads to a single row.
   const stmt = db.prepare(`
-    INSERT INTO recordings (id, filename, filepath, status, audio_duration, confidence, speaker_count, utterances_json, file_created_at, recorded_at)
+    INSERT OR IGNORE INTO recordings (id, filename, filepath, status, audio_duration, confidence, speaker_count, utterances_json, file_created_at, recorded_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
@@ -36,7 +43,13 @@ export function saveRecording(
     recordedAt ?? null
   );
 
-  return recordingId;
+  // Return the existing canonical id if a completed row already exists for
+  // this filepath (race or duplicate call). Otherwise return the freshly
+  // generated id we tried to insert.
+  const existing = db
+    .prepare(`SELECT id FROM recordings WHERE filepath = ? AND status = 'completed' LIMIT 1`)
+    .get(filepath) as { id: string } | undefined;
+  return existing?.id ?? recordingId;
 }
 
 export function updateTranscribedAt(id: string, transcribedAt: string): void {
@@ -51,7 +64,8 @@ export function getAllRecordings(): RecordingMetadata[] {
   const rows = db.prepare(`
     SELECT id, filename, filepath, status, audio_duration, confidence, speaker_count,
            utterances_json, created_at, updated_at, file_created_at, recorded_at, transcribed_at,
-           speaker_names_json
+           speaker_names_json,
+           pinned, pinned_until, delete_after, kept_at
     FROM recordings
     ORDER BY created_at DESC
   `).all() as any[];
@@ -71,6 +85,10 @@ export function getAllRecordings(): RecordingMetadata[] {
     recorded_at: row.recorded_at as string | undefined,
     transcribed_at: row.transcribed_at as string | undefined,
     speaker_names: row.speaker_names_json ? JSON.parse(row.speaker_names_json as string) : undefined,
+    pinned: row.pinned as number | undefined,
+    pinned_until: row.pinned_until as string | null | undefined,
+    delete_after: row.delete_after as string | null | undefined,
+    kept_at: row.kept_at as string | null | undefined,
   }));
 }
 
@@ -80,7 +98,8 @@ export function getRecordingById(id: string): RecordingMetadata | null {
   const row = db.prepare(`
     SELECT id, filename, filepath, status, audio_duration, confidence, speaker_count,
            utterances_json, created_at, updated_at, file_created_at, recorded_at, transcribed_at,
-           speaker_names_json
+           speaker_names_json,
+           pinned, pinned_until, delete_after, kept_at
     FROM recordings
     WHERE id = ?
   `).get(id) as any;
@@ -102,6 +121,10 @@ export function getRecordingById(id: string): RecordingMetadata | null {
     recorded_at: row.recorded_at as string | undefined,
     transcribed_at: row.transcribed_at as string | undefined,
     speaker_names: row.speaker_names_json ? JSON.parse(row.speaker_names_json as string) : undefined,
+    pinned: row.pinned as number | undefined,
+    pinned_until: row.pinned_until as string | null | undefined,
+    delete_after: row.delete_after as string | null | undefined,
+    kept_at: row.kept_at as string | null | undefined,
   };
 }
 
