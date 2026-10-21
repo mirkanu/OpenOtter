@@ -23,11 +23,17 @@ export async function POST(request: NextRequest) {
   const start = Date.now();
   const db = getDatabase();
 
-  // --- Pass 1: DB rows past delete_after (skip pinned). ---
+  // --- Pass 1: DB rows past delete_after whose pin has lapsed. ---
+  // Pin semantics: each click on /pin sets pinned_until = now + 30 days, so a
+  // recording is exempt from cleanup only WHILE that window is open. Filtering
+  // on the sticky `pinned` flag instead would exempt a once-pinned row forever,
+  // because nothing ever resets it to 0.
   const stale = db
     .prepare(
       `SELECT id, filepath FROM recordings
-       WHERE pinned = 0 AND delete_after IS NOT NULL AND delete_after < datetime('now')`
+       WHERE (pinned_until IS NULL OR pinned_until < datetime('now'))
+         AND delete_after IS NOT NULL
+         AND delete_after < datetime('now')`
     )
     .all() as Array<{ id: string; filepath: string }>;
 
