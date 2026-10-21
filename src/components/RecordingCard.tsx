@@ -26,6 +26,11 @@ export default function RecordingCard({ recording }: RecordingCardProps) {
       ? "destructive"
       : "secondary";
 
+  // audio_expired=1 means /api/cron/cleanup has unlinked the audio file. The
+  // transcript is preserved so the card stays clickable and the detail page
+  // is still useful; only the audio blob is missing.
+  const audioExpired = recording.audio_expired === 1;
+
   return (
     <Link href={`/recordings/${recording.id}`} className="block">
       <Card className="hover:bg-accent active:scale-[0.98] transition-all duration-150 cursor-pointer">
@@ -49,7 +54,14 @@ export default function RecordingCard({ recording }: RecordingCardProps) {
                 )}
               </div>
             </div>
-            <Badge variant={badgeVariant}>{recording.status}</Badge>
+            <div className="flex shrink-0 flex-col items-end gap-1">
+              {audioExpired && (
+                <Badge variant="outline" className="text-muted-foreground">
+                  Audio expired
+                </Badge>
+              )}
+              <Badge variant={badgeVariant}>{recording.status}</Badge>
+            </div>
           </div>
         </CardContent>
       </Card>

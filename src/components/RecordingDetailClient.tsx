@@ -34,6 +34,14 @@ export default function RecordingDetailClient({
     recording.speaker_names ?? {}
   );
 
+  // DB-value check, NOT a filesystem check. filepath non-null only tells us
+  // the row remembers a path; audio_expired=1 is what tells us Pass 1 has
+  // already unlinked the blob. We trust the cleanup route's existsSync gate
+  // — if audio_expired is set, the file is verifiably gone, so an extra
+  // stat() round-trip would be redundant.
+  const audioExpired = recording.audio_expired === 1;
+  const hasAudio = Boolean(recording.filepath) && !audioExpired;
+
   return (
     <>
       {/* Metadata block per D-12 */}
@@ -50,15 +58,32 @@ export default function RecordingDetailClient({
         </div>
         {/* Export button per D-13 — always reflects live speakerNames state */}
         <ExportButton recording={{ ...recording, speaker_names: speakerNames }} />
-        {/* Keep-longer pin button — extends delete_after by 30 days per click */}
-        <KeepLongerButton recordingId={recordingId} pinnedUntil={recording.pinned_until ?? null} />
+        {/* Keep-longer pin button — disabled when audio is gone */}
+        <KeepLongerButton
+          recordingId={recordingId}
+          pinnedUntil={recording.pinned_until ?? null}
+          audioExpired={audioExpired}
+        />
       </section>
 
-      {/* Synced transcript + audio player */}
+      {/* Audio-removed placeholder sits above the transcript when retention
+          cleanup has unlinked the file. Transcript below still fully renders. */}
+      {audioExpired && (
+        <div
+          className="rounded-lg border border-muted bg-muted/20 p-4 text-sm text-muted-foreground"
+          data-testid="audio-expired-placeholder"
+        >
+          Audio removed (transcript preserved).
+        </div>
+      )}
+
+      {/* Synced transcript + audio player. We pass audioUrl="" when the audio
+          is gone so SyncedTranscript skips the <AudioPlayer> render entirely
+          — avoids a useless 404 request to /api/audio/{id} on every page load. */}
       {recording.utterances && recording.utterances.length > 0 ? (
         <SyncedTranscript
           recordingId={recordingId}
-          audioUrl={audioUrl}
+          audioUrl={hasAudio ? audioUrl : ""}
           utterances={recording.utterances}
           initialSpeakerNames={recording.speaker_names ?? {}}
           onRenamed={setSpeakerNames}

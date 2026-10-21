@@ -138,7 +138,7 @@ export function getAllRecordings(): RecordingMetadata[] {
     SELECT id, filename, filepath, status, audio_duration, confidence, speaker_count,
            utterances_json, created_at, updated_at, file_created_at, recorded_at, transcribed_at,
            speaker_names_json,
-           pinned, pinned_until, delete_after, kept_at
+           pinned, pinned_until, delete_after, kept_at, audio_expired
     FROM recordings
     ORDER BY created_at DESC
   `).all() as any[];
@@ -162,6 +162,7 @@ export function getAllRecordings(): RecordingMetadata[] {
     pinned_until: row.pinned_until as string | null | undefined,
     delete_after: row.delete_after as string | null | undefined,
     kept_at: row.kept_at as string | null | undefined,
+    audio_expired: row.audio_expired as number | undefined,
   }));
 }
 
@@ -172,7 +173,7 @@ export function getRecordingById(id: string): RecordingMetadata | null {
     SELECT id, filename, filepath, status, audio_duration, confidence, speaker_count,
            utterances_json, created_at, updated_at, file_created_at, recorded_at, transcribed_at,
            speaker_names_json,
-           pinned, pinned_until, delete_after, kept_at
+           pinned, pinned_until, delete_after, kept_at, audio_expired
     FROM recordings
     WHERE id = ?
   `).get(id) as any;
@@ -198,6 +199,7 @@ export function getRecordingById(id: string): RecordingMetadata | null {
     pinned_until: row.pinned_until as string | null | undefined,
     delete_after: row.delete_after as string | null | undefined,
     kept_at: row.kept_at as string | null | undefined,
+    audio_expired: row.audio_expired as number | undefined,
   };
 }
 
