@@ -145,26 +145,30 @@ No project skills found. Add skills to any of: `.claude/skills/`, `.agents/skill
 <!-- GSD:skills-end -->
 
 <!-- GSD:workflow-start source:GSD defaults -->
-## GSD Workflow Enforcement
+## Planning Workflow
 
-Before using Edit, Write, or other file-changing tools, start work through a GSD command so planning artifacts and execution context stay in sync.
+The planning workflow for this project is **OpenSpec**. GSD was removed from
+this box on 2026-11-22, so the `/gsd-*` commands this file used to name no
+longer exist.
 
-Use these entry points:
-- `/gsd-quick` for small fixes, doc updates, and ad-hoc tasks
-- `/gsd-debug` for investigation and bug fixing
-- `/gsd-execute-phase` for planned phase work
+- `openspec/config.yaml` — the project context every proposal inherits: the
+  stack, the constraints, the traps
+- `openspec/changes/` — where new work goes. One directory per change, each
+  with a proposal, a spec delta, a design and tasks
+- `openspec/specs/` — the behaviour contracts, once a change is archived
 
-Do not make direct repo edits outside a GSD workflow unless the user explicitly asks to bypass it.
+Start work with the `openspec-propose` skill, implement it with
+`openspec-apply-change`, and archive it with `openspec-archive-change`. The
+skills are installed for the whole machine in `~/.agents/skills/`, so they are
+invoked as skills rather than as slash commands.
+
+`.planning/` in this repo is frozen history — plain markdown, readable, never
+written. It holds the GSD-era phases, plans, reviews and decisions, and it is
+where the reasoning behind past decisions lives.
+
+`AGENTS.md` in this repo carries the project-specific instructions for
+working here on this box: how to run it, and what will bite.
 <!-- GSD:workflow-end -->
-
-
-
-<!-- GSD:profile-start -->
-## Developer Profile
-
-> Profile not yet configured. Run `/gsd-profile-user` to generate your developer profile.
-> This section is managed by `generate-claude-profile` -- do not edit manually.
-<!-- GSD:profile-end -->
 
 <!-- Stack (auto-managed by GSD Dashboard — do not edit manually) -->
 ## Stack (auto-managed)

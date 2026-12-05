@@ -139,6 +139,22 @@ function runMigrations(db: Database.Database): void {
     `INSERT OR IGNORE INTO settings (key, value) VALUES ('default_retention_days', '7')`
   );
 
+  // --- Secrets table (added by settings-api-key-management) ---
+  // Third-party API credentials, encrypted at rest with AES-256-GCM. The
+  // encryption key lives in the environment (OPENOTTER_SETTINGS_KEY), never in
+  // this database. `fingerprint` is the first 8 hex chars of the SHA-256 of
+  // the plaintext and is the only hint the UI ever shows.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS secrets (
+      name        TEXT PRIMARY KEY,
+      ciphertext  TEXT NOT NULL,
+      iv          TEXT NOT NULL,
+      auth_tag    TEXT NOT NULL,
+      fingerprint TEXT NOT NULL,
+      updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `);
+
   // --- Pending transcription jobs (added by 261021-mlt) ---
   // Written by POST /api/transcribe at submit time so the server remembers a
   // job exists even if the client-side poll is abandoned. Reconcile pass in

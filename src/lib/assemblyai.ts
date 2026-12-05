@@ -1,23 +1,34 @@
 import { AssemblyAI } from "assemblyai";
+import { createHash } from "node:crypto";
 import type { TranscriptResult } from './types';
+import { getSecret } from './secrets';
 
 /**
- * AssemblyAI client singleton for audio transcription.
- * NEVER import this in client-side code — API key must be protected.
+ * AssemblyAI client for audio transcription.
+ * NEVER import this in client-side code — the API key must be protected.
+ *
+ * The key comes from the credential store (src/lib/secrets.ts), not from the
+ * environment: the owner sets it in Settings → API keys. The client is cached
+ * against a hash of the key it was built with, so replacing the key in the
+ * settings screen produces a fresh client on the next call — no restart.
  */
-let client: AssemblyAI | null = null;
+let cached: { client: AssemblyAI; keyHash: string } | null = null;
+
+export const ASSEMBLYAI_KEY_MISSING_MESSAGE =
+  "The AssemblyAI API key is not set. Add it in Settings → API keys.";
 
 export function getAssemblyAIClient(): AssemblyAI {
-  if (!client) {
-    const apiKey = process.env.ASSEMBLYAI_API_KEY;
-    if (!apiKey) {
-      throw new Error("ASSEMBLYAI_API_KEY environment variable is not set");
-    }
-
-    client = new AssemblyAI({ apiKey });
+  const apiKey = getSecret("assemblyai_api_key");
+  if (!apiKey) {
+    throw new Error(ASSEMBLYAI_KEY_MISSING_MESSAGE);
   }
 
-  return client;
+  const keyHash = createHash("sha256").update(apiKey, "utf8").digest("hex");
+  if (!cached || cached.keyHash !== keyHash) {
+    cached = { client: new AssemblyAI({ apiKey }), keyHash };
+  }
+
+  return cached.client;
 }
 
 /**
