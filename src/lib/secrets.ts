@@ -70,6 +70,10 @@ export function getMasterKey(): Buffer | null {
     return null;
   }
   if (key.length !== KEY_BYTES) return null;
+  // Node's base64 decoder silently drops characters outside the alphabet, so
+  // a typo'd key can decode to 32 bytes that are not the intended key. A
+  // strict round-trip rejects anything that does not re-encode to itself.
+  if (key.toString("base64") !== raw.trim()) return null;
   return key;
 }
 
@@ -177,6 +181,18 @@ export function getSecret(name: string): string | null {
   if (!row) return null;
 
   return decryptValue(row.ciphertext, row.iv, row.auth_tag, key);
+}
+
+/**
+ * True when a row exists for the credential — regardless of whether it can be
+ * decrypted. Lets callers tell "not set" apart from "stored but the master key
+ * does not match".
+ */
+export function hasSecret(name: string): boolean {
+  if (!isEligible(name)) return false;
+  const db = getDatabase();
+  const row = db.prepare("SELECT 1 AS present FROM secrets WHERE name = ?").get(name);
+  return Boolean(row);
 }
 
 /**

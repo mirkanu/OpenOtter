@@ -24,15 +24,16 @@
 
 - [x] 4.1 Add the `secrets` masked state to the server-component shell in `src/app/settings/page.tsx` and pass it to `SettingsForm` as props, keeping the existing pattern of server reads plus client fetches.
 - [x] 4.2 Add an "API keys" section to `src/components/SettingsForm.tsx`: one row per eligible credential showing `not set` or `set · fingerprint`, an empty password-type input for the value, a Save button, and a Clear button with confirmation when a value is stored.
-- [x] 4.3 Verify the stored value is never rendered into the page source after saving (the input stays empty and only the fingerprint is shown), and that Save and Clear each show a success or failure toast.
+- [x] 4.3 Verify the stored value is never returned to the browser: the settings API responses and the server-rendered page are checked for the value, and only the fingerprint is shown. The input clearing and the Save/Clear toasts are client-side behaviour that this verifier cannot observe — there is no browser in the verification loop — so they were checked by hand in a browser, not by the verifier.
 - [x] 4.4 Verify the settings screen shows a "secret storage is not initialised" notice when `OPENOTTER_SETTINGS_KEY` is absent and that the save action is refused.
 
 ## 5. Verification, documentation and rollout
 
-- [x] 5.1 Write `scripts/verify/verify-settings-api-key-management.sh` covering: the `secrets` table exists, a stored value is not present in plaintext in the database file, the environment variable is no longer read for transcription, and the settings API never returns a secret value.
+- [x] 5.1 Write `scripts/verify/verify-settings-api-key-management.sh` covering: the `secrets` table exists, a stored value is not present in plaintext in the database file (main file **and** the `-wal`/`-shm` sidecars — the database runs in WAL mode, so a grep of the main file alone proves nothing), the environment variable is no longer read for transcription, and the settings API never returns a secret value. The verifier also runs `scripts/verify/secrets-unit.mjs`, which loads the shipped TypeScript sources directly and covers the encrypt→decrypt round trip, the missing/malformed master key paths, and the behavioural proof that a replaced credential produces a new client in the same process.
 - [x] 5.2 Run `npm run type-check` and the verifier, and verify both pass.
-- [x] 5.3 Document the new setting in `README.md` (what the section is, that the key is encrypted, and that the master key lives in the estate env and Doppler), and verify the documented steps match the implemented behaviour.
+- [x] 5.3 Document the new setting in `README.md` (what the section is, that the key is encrypted, and that the master key lives in the estate env and Doppler), and verify the documented steps match the implemented behaviour. The README and `.env.local.example` must not tell the reader to put the AssemblyAI key in the environment — the code ignores it there.
 - [x] 5.4 Add `OPENOTTER_SETTINGS_KEY` to the shared estate env on the VPS and to Doppler, and verify the app starts with secret storage ready — without committing the value to the repository.
+- [x] 5.5 Fix `tailwind.config.ts`, which used `require()` in a file Next loads as ESM: no page rendered at all under Node 22+ until it was corrected, so both the verifier and the production build depend on it.
 
 ## Workflow follow-up
 

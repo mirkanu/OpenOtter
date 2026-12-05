@@ -147,19 +147,53 @@ async function main() {
   );
 
   // ---- At rest ----
-  const dbFile = readFileSync(DB_PATH);
-  expect(
-    "the plaintext is not present anywhere in the database file",
-    !dbFile.includes(PLAINTEXT),
-  );
+  // The database runs in WAL mode, so a freshly written row lives in the -wal
+  // sidecar until a checkpoint. Grep every file of the database, not just the
+  // main one, or this check passes for a database that stores plaintext.
+  const dbFiles = [DB_PATH, `${DB_PATH}-wal`, `${DB_PATH}-shm`];
+  for (const file of dbFiles) {
+    let exists = true;
+    try {
+      readFileSync(file);
+    } catch {
+      exists = false;
+    }
+    if (!exists) continue;
+    expect(
+      `the plaintext is not present in ${file.split("/").pop()}`,
+      !readFileSync(file).includes(PLAINTEXT),
+    );
+  }
 
   const db = new Database(DB_PATH, { fileMustExist: true });
+  const tables = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'secrets'")
+    .all();
+  expect("the secrets table exists", tables.length === 1);
   const row = db.prepare("SELECT * FROM secrets WHERE name = ?").get("assemblyai_api_key");
   db.close();
   expect("a row exists for the credential", Boolean(row));
   expect("the stored ciphertext is not the plaintext", row?.ciphertext !== PLAINTEXT);
   expect("the stored row keeps the plaintext out of every column", !Object.values(row ?? {}).includes(PLAINTEXT));
   expect("the stored fingerprint matches", row?.fingerprint === fingerprintOf(PLAINTEXT));
+
+  // ---- A rejected write leaves the stored credential untouched (task 2.2) ----
+  const badWrite = await fetch(`${BASE_URL}/api/settings/secret`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "assemblyai_api_key", value: "" }),
+  });
+  expect("an empty value is still rejected after a value is stored", badWrite.status === 400);
+
+  const db2 = new Database(DB_PATH, { fileMustExist: true });
+  const rowAfter = db2.prepare("SELECT * FROM secrets WHERE name = ?").get("assemblyai_api_key");
+  db2.close();
+  expect(
+    "the rejected write left the stored credential unchanged",
+    rowAfter?.ciphertext === row?.ciphertext &&
+      rowAfter?.fingerprint === row?.fingerprint &&
+      rowAfter?.updated_at === row?.updated_at,
+  );
 
   // ---- Read back: masked only ----
   const reread = await (await fetch(`${BASE_URL}/api/settings`)).text();
@@ -201,9 +235,9 @@ async function main() {
     JSON.parse(delBody).secret?.isSet === false,
   );
 
-  const db2 = new Database(DB_PATH, { fileMustExist: true });
-  const after = db2.prepare("SELECT count(*) AS n FROM secrets").get();
-  db2.close();
+  const db3 = new Database(DB_PATH, { fileMustExist: true });
+  const after = db3.prepare("SELECT count(*) AS n FROM secrets").get();
+  db3.close();
   expect("the stored row is gone after clearing", after.n === 0, `rows=${after.n}`);
 
   // ---- Missing credential is reported clearly ----

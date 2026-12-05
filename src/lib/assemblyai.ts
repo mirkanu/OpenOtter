@@ -1,7 +1,12 @@
 import { AssemblyAI } from "assemblyai";
 import { createHash } from "node:crypto";
 import type { TranscriptResult } from './types';
-import { getSecret } from './secrets';
+import {
+  SECRET_STORAGE_NOT_READY_MESSAGE,
+  getSecret,
+  hasSecret,
+  isSecretStorageReady,
+} from './secrets';
 
 /**
  * AssemblyAI client for audio transcription.
@@ -17,9 +22,22 @@ let cached: { client: AssemblyAI; keyHash: string } | null = null;
 export const ASSEMBLYAI_KEY_MISSING_MESSAGE =
   "The AssemblyAI API key is not set. Add it in Settings → API keys.";
 
+export const ASSEMBLYAI_KEY_UNDECRYPTABLE_MESSAGE =
+  "The stored AssemblyAI API key cannot be decrypted — the server's OPENOTTER_SETTINGS_KEY does not match the database. Restore the correct master key.";
+
 export function getAssemblyAIClient(): AssemblyAI {
+  if (!isSecretStorageReady()) {
+    throw new Error(SECRET_STORAGE_NOT_READY_MESSAGE);
+  }
+
   const apiKey = getSecret("assemblyai_api_key");
   if (!apiKey) {
+    // A row that will not decrypt means the master key is wrong, not that the
+    // owner forgot to set a key. Say which, or the owner re-enters the key
+    // and nothing changes.
+    if (hasSecret("assemblyai_api_key")) {
+      throw new Error(ASSEMBLYAI_KEY_UNDECRYPTABLE_MESSAGE);
+    }
     throw new Error(ASSEMBLYAI_KEY_MISSING_MESSAGE);
   }
 
