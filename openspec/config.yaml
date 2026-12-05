@@ -1,0 +1,61 @@
+schema: spec-driven
+
+context: |
+  ## What this is
+
+  OpenOtter. A single-user, mobile-first web app: upload an audio file
+  (iPhone Voice Memos), it is transcribed by AssemblyAI with speaker
+  diarization, summarised, and turned into a formatted page in the owner's
+  Notion workspace, with an email notification when it finishes or fails.
+  The web app sits behind Cloudflare Access.
+
+  Live at https://otter.gsdlabs.dev — a Next.js app under pm2 on the
+  production host (`ssh oldvps`, `/home/services/OpenOtter`), port 3009.
+  This copy lives on gsd-dev at `~/projects/OpenOtter` for development.
+
+  ## Stack
+
+  - Next.js 15 (App Router, route handlers), React 19, TypeScript, Tailwind
+  - `better-sqlite3` 12 — the database is a single SQLite file, WAL mode
+  - `assemblyai` — transcription and diarization (the only AI call the code
+    actually makes today)
+  - `@notionhq/client` — Notion pages, OAuth once, then a stored token
+  - Local filesystem for audio under `UPLOAD_DIR`
+
+  ## Constraints a proposal must respect
+
+  - **Single user, no accounts.** Authentication is Cloudflare Access at the
+    edge. Do not add a user model.
+  - **SQLite and the local filesystem are the storage.** No Postgres, no S3.
+    `DATABASE_PATH` and `UPLOAD_DIR` are absolute paths set in the env.
+  - **The production database and audio live on the VPS.** The copy in this
+    repo is a snapshot: 23 recordings, of which 3 still have audio and 20
+    have `audio_expired = 1` because the cleanup cron deleted the file and
+    kept the transcript. Never point a proposal at the production file.
+  - **Credentials live in Doppler, never in a file.** Read them with the
+    `secret` wrapper; `scripts/dev-local.sh` injects them into one command
+    and prints nothing. The Resend key is send-only, and the project's
+    Anthropic key currently answers 401 — do not build on it without
+    rotating it first.
+  - **Assemblies cost money per audio hour.** Any change to the upload or
+    transcription path has to say what it does to AssemblyAI spend.
+
+  ## Conventions
+
+  - Route handlers under `src/app/api/**/route.ts`; shared logic in
+    `src/lib/*.ts` (`database.ts` holds the singleton, `recording-store.ts`
+    the queries, `vercel-blob.ts` the file writes despite the name).
+  - better-sqlite3 calls are synchronous — no `await` on them.
+  - `zod` validates anything crossing the network boundary.
+  - 2-space indent, double quotes, semicolons, trailing commas — the box
+    default, and what the existing code uses.
+
+  ## Traps
+
+  - `.env.local` in this repo is gitignored and holds no secrets; the values
+    on the VPS do not come with it.
+  - `.planning/` is frozen GSD history — readable, never written. New work
+    goes in `openspec/changes/`.
+  - `ecosystem.config.js` is the production process definition (pm2, port
+    3009) and reads the shared estate env at `/home/services/.env.production`
+    on the VPS. It must stay secret-free.
