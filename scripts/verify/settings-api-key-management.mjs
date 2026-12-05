@@ -22,6 +22,7 @@ import Database from "better-sqlite3";
 const BASE_URL = process.env.BASE_URL ?? "http://127.0.0.1:3111";
 const DB_PATH = process.env.DATABASE_PATH ?? "";
 const NO_KEY = process.argv.includes("--no-key");
+const BAD_KEY = process.argv.includes("--bad-key");
 const PLAINTEXT = "verify-secret-value-0123456789";
 
 const failures = [];
@@ -69,11 +70,12 @@ async function main() {
     !getBody.includes(PLAINTEXT),
   );
 
-  if (NO_KEY) {
-    // ---- Master key absent: storage is disabled ----
+  if (NO_KEY || BAD_KEY) {
+    // ---- Master key absent or malformed: storage is disabled ----
     expect(
       "secret storage is reported as not initialised",
       settings.secret_storage_ready === false,
+      `secret_storage_ready=${settings.secret_storage_ready}`,
     );
 
     const putRes = await fetch(`${BASE_URL}/api/settings/secret`, {
