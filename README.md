@@ -39,6 +39,10 @@ Otter.ai costs £20/month. This costs pennies. OpenOtter is a mobile-first web a
    NOTIFICATION_EMAIL=you@example.com
    ```
 
+   The AssemblyAI key can also be set later from the app itself — see
+   [Managing API keys in the browser](#managing-api-keys-in-the-browser). Only
+   the encryption key below is required in the environment.
+
 4. **Create upload and database directories:**
    ```bash
    mkdir -p /home/services/openotter/uploads /home/services/openotter/logs
@@ -56,6 +60,38 @@ Otter.ai costs £20/month. This costs pennies. OpenOtter is a mobile-first web a
    ```
 
 7. **Protect with Cloudflare Access** — set up a self-hosted application in the Cloudflare Zero Trust dashboard pointing at your domain. Allows your email address only. No auth code required.
+
+## Managing API keys in the browser
+
+`/settings` has an **API keys** section where the owner can set the
+credentials the app uses — currently only the AssemblyAI API key, the one
+credential that can be obtained in a browser without touching a terminal.
+
+- The value is **encrypted at rest** (AES-256-GCM) in the SQLite database and
+  is never sent back to the browser. The screen shows only whether a key is set
+  plus a short non-reversible fingerprint, e.g. `set · f9b2b1f1`.
+- The stored value is the **only** source of truth at runtime. Replacing it
+  takes effect immediately — no PM2 restart.
+- Only browser-obtainable credentials belong here. Machine-to-machine secrets
+  (the cleanup cron's bearer secret) and credentials for features no code reads
+  yet (email, AI summaries) are deliberately excluded.
+
+The encryption key lives in the environment and never in the database:
+
+```
+OPENOTTER_SETTINGS_KEY=<base64 of 32 random bytes>
+```
+
+Without it, the settings screen says "Secret storage is not initialised" and
+the app refuses to store a credential. Generate one with:
+
+```bash
+openssl rand -base64 32
+```
+
+Keep the same value in every environment that shares a database — losing it
+makes stored credentials undecryptable (they can simply be entered again in
+the browser).
 
 ## Roadmap
 

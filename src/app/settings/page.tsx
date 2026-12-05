@@ -1,5 +1,6 @@
 import { getStorageStats } from "@/lib/vercel-blob";
 import { getDatabase } from "@/lib/database";
+import { isSecretStorageReady, listSecretState } from "@/lib/secrets";
 import { SettingsForm } from "@/components/SettingsForm";
 
 export const dynamic = "force-dynamic";
@@ -22,6 +23,8 @@ export default async function SettingsPage() {
       <SettingsForm
         initialRetentionDays={initialRetentionDays}
         initialStats={initialStats}
+        initialSecrets={listSecretState()}
+        secretStorageReady={isSecretStorageReady()}
       />
     </main>
   );
