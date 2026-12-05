@@ -80,6 +80,30 @@ add it there without changing that document and its gate.
 One verifier per change: `scripts/verify/verify-<change>.sh`, named to match
 the change it proves.
 
+## Branch hygiene
+
+**One branch per piece of work, and close it when the work lands.** This is a
+standing convention, not a suggestion — follow it without being asked.
+
+- **Name branches** `<type>/<issue-number>-<slug>`, matching the history:
+  `chore/migrate-to-gsd-dev-1`, `feat/3-settings-api-key-management`,
+  `fix/3-review-findings`. Types in use: `feat`, `fix`, `chore`, `docs`.
+- **A branch is created when the work starts, not before.** The OpenSpec
+  change and its issue number come first; the branch name carries both.
+- **Work lands as a PR**, then `master` is fast-forwarded to it. `master` is
+  what production tracks — the VPS checkout pulls `master`, so nothing else
+  ever reaches the running app.
+- **Delete the branch once it is merged**, locally and on the remote:
+  `git branch -d <name>` and delete the remote ref. Merged branches are
+  clutter, and a stale branch is a trap for the next session.
+- **Remove the worktree when the work is done**, and move the session back to
+  `~/projects/OpenOtter` first — a worktree holds its branch, so the main
+  checkout cannot check that branch out until the worktree is gone.
+- **Leave `master` checked out in `~/projects/OpenOtter`** and keep it in sync
+  with `origin`. That is the project's canonical working copy.
+- Small exceptions (a typo, a one-line doc fix) still get a branch: the
+  review gate reviews a branch, and consistency costs nothing.
+
 ## Box edits
 
 After editing a contract in `~/infra/contracts/`, run `gsd-init --global` and
