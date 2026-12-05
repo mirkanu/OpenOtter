@@ -95,6 +95,31 @@ else
   fail "the AssemblyAI client is cached against a hash of the key it was built with"
 fi
 
+if grep -rn "ASSEMBLYAI_API_KEY" src/ >/dev/null 2>&1; then
+  fail "no source file reads ASSEMBLYAI_API_KEY from the environment"
+else
+  pass "no source file reads ASSEMBLYAI_API_KEY from the environment"
+fi
+
+if grep -n "ASSEMBLYAI_API_KEY" ecosystem.config.js >/dev/null 2>&1; then
+  fail "the production process definition does not carry ASSEMBLYAI_API_KEY"
+else
+  pass "the production process definition does not carry ASSEMBLYAI_API_KEY"
+fi
+
+if grep -rn "ASSEMBLYAI_API_KEY" README.md .env.local.example >/dev/null 2>&1; then
+  fail "the documentation no longer tells the reader to set ASSEMBLYAI_API_KEY"
+else
+  pass "the documentation no longer tells the reader to set ASSEMBLYAI_API_KEY"
+fi
+
+echo "--- unit level: crypto round trip, master key handling, client cache ---"
+if node scripts/verify/secrets-unit.mjs; then
+  pass "the unit-level checks pass"
+else
+  fail "the unit-level checks pass"
+fi
+
 echo "--- server with a master key ---"
 SERVER_A_PID="$(start_server "$PORT_A" "$DB_A" "$KEY")"
 if ! wait_for_server "$PORT_A"; then

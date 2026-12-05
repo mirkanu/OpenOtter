@@ -68,6 +68,12 @@ strings.
 - *Deriving the key from something already on the host.* Rejected — a key
   derived from a guessable or shared value is not a key.
 
+The key is validated strictly: it must decode to exactly 32 bytes **and**
+re-encode to the same string. Node's base64 decoder silently drops characters
+outside the alphabet, so a typo'd key can otherwise decode to 32 bytes that are
+not the intended key — and the failure would then look like "the credential is
+not set" rather than "the master key is wrong".
+
 ### The master key is not the AssemblyAI key
 
 The master key never appears in the GUI, never enters the database, and never
@@ -172,9 +178,11 @@ state and passes it down as props; the client component calls the API.
   is re-entering the AssemblyAI key in the browser, which is why the eligible
   set is limited to browser-obtainable credentials.
 - **[The master key is wrong for an existing database]** → Decryption fails
-  with an auth-tag error. The failure is reported as "secret storage cannot be
-  initialised" rather than a crypto stack trace, and the stored ciphertext is
-  left untouched so the correct key can be restored.
+  with an auth-tag error. The failure is reported as "the stored credential
+  cannot be decrypted — restore the correct master key", which is deliberately
+  different from "the credential is not set": telling the owner to re-enter
+  the AssemblyAI key would not help, and the ciphertext is left untouched so
+  the correct master key can be restored.
 - **[The DB file is copied off the VPS]** → It now contains ciphertext rather
   than a plaintext key, which is an improvement over the status quo for the
   assembly key but does not protect the rest of the database contents.

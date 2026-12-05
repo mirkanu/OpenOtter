@@ -42,3 +42,6 @@ npm-debug.log*
 
 # OS
 .DS_Store
+
+# Verifier scratch (scripts/verify/secrets-unit.mjs copies sources here)
+.verify-tmp-*/

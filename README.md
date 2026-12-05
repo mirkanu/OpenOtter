@@ -32,16 +32,19 @@ Otter.ai costs £20/month. This costs pennies. OpenOtter is a mobile-first web a
    - [AssemblyAI](https://www.assemblyai.com/app) — free tier covers ~3 hours/month
    - [Resend](https://resend.com/api-keys) — 3,000 free emails/month
 
-3. **Create a `.env.local` file** (copy from `.env.local.example`) and fill in your keys:
-   ```
-   ASSEMBLYAI_API_KEY=your_key_here
-   OPENOTTER_RESEND_API_KEY=your_key_here
-   NOTIFICATION_EMAIL=you@example.com
-   ```
+3. **Set the AssemblyAI key in the app**, not in a file: open `/settings` →
+   **API keys** and paste it. It is encrypted in the database and never
+   returned to the browser. See
+   [Managing API keys in the browser](#managing-api-keys-in-the-browser).
 
-   The AssemblyAI key can also be set later from the app itself — see
-   [Managing API keys in the browser](#managing-api-keys-in-the-browser). Only
-   the encryption key below is required in the environment.
+   The only secret the environment needs is the encryption key for that
+   database:
+   ```
+   OPENOTTER_SETTINGS_KEY=<base64 of 32 random bytes>
+   ```
+   Generate one with `openssl rand -base64 32`. Everything else that is not
+   implemented yet — the email provider, the AI-summary provider — has no
+   setting in the environment either.
 
 4. **Create upload and database directories:**
    ```bash

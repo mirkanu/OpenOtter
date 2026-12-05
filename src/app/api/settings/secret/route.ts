@@ -50,9 +50,13 @@ export async function PUT(request: NextRequest) {
     const secret = setSecret(parsed.data.name, parsed.data.value);
     return NextResponse.json({ ok: true, secret });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Unknown error";
+    // Log the detail, return a generic message: an exception message must
+    // never become a channel for a credential value.
     console.error("Failed to store credential:", error);
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json(
+      { error: "Failed to store the credential" },
+      { status: 500 }
+    );
   }
 }
 
@@ -74,8 +78,12 @@ export async function DELETE(request: NextRequest) {
     const secret = deleteSecret(parsed.data);
     return NextResponse.json({ ok: true, secret });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Unknown error";
+    // Log the detail, return a generic message: an exception message must
+    // never become a channel for a credential value.
     console.error("Failed to clear credential:", error);
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json(
+      { error: "Failed to clear the credential" },
+      { status: 500 }
+    );
   }
 }
