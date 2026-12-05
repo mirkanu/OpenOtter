@@ -13,8 +13,10 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 WORK="${VERIFY_WORKDIR:-/home/gsd/.cache/scratch/opencode/verify-settings-api-key}"
 PORT_A="${VERIFY_PORT:-3111}"
 PORT_B="${VERIFY_PORT_B:-3112}"
+PORT_C="${VERIFY_PORT_C:-3113}"
 DB_A="$WORK/db-with-key.db"
 DB_B="$WORK/db-without-key.db"
+DB_C="$WORK/db-with-bad-key.db"
 KEY="$(node -e "console.log(require('crypto').randomBytes(32).toString('base64'))")"
 
 failures=0
@@ -28,6 +30,7 @@ cleanup() {
   # npx spawns a child; make sure no dev server survives this run.
   pkill -f "bin/next dev -H 127.0.0.1 -p $PORT_A" 2>/dev/null
   pkill -f "bin/next dev -H 127.0.0.1 -p $PORT_B" 2>/dev/null
+  pkill -f "bin/next dev -H 127.0.0.1 -p $PORT_C" 2>/dev/null
   sleep 1
 }
 trap cleanup EXIT
@@ -35,6 +38,7 @@ trap cleanup EXIT
 # A previous run may have left a dev server holding these ports.
 pkill -f "bin/next dev -H 127.0.0.1 -p $PORT_A" 2>/dev/null
 pkill -f "bin/next dev -H 127.0.0.1 -p $PORT_B" 2>/dev/null
+pkill -f "bin/next dev -H 127.0.0.1 -p $PORT_C" 2>/dev/null
 sleep 1
 
 start_server() {
@@ -85,6 +89,12 @@ else
   fail "the secret route handler exists"
 fi
 
+if grep -q "cached.keyHash !== keyHash" src/lib/assemblyai.ts; then
+  pass "the AssemblyAI client is cached against a hash of the key it was built with"
+else
+  fail "the AssemblyAI client is cached against a hash of the key it was built with"
+fi
+
 echo "--- server with a master key ---"
 SERVER_A_PID="$(start_server "$PORT_A" "$DB_A" "$KEY")"
 if ! wait_for_server "$PORT_A"; then
@@ -115,6 +125,22 @@ if BASE_URL="http://127.0.0.1:$PORT_B" DATABASE_PATH="$DB_B" \
   pass "the integration checks pass without a master key"
 else
   fail "the integration checks pass without a master key"
+fi
+
+echo "--- server with a malformed master key ---"
+SERVER_C_PID="$(start_server "$PORT_C" "$DB_C" "not-a-valid-master-key")"
+if ! wait_for_server "$PORT_C"; then
+  fail "the dev server started on port $PORT_C"
+  cat "$WORK/server-$PORT_C.log"
+  exit 1
+fi
+pass "the dev server started on port $PORT_C"
+
+if BASE_URL="http://127.0.0.1:$PORT_C" DATABASE_PATH="$DB_C" \
+   node scripts/verify/settings-api-key-management.mjs --bad-key; then
+  pass "a malformed master key disables secret storage"
+else
+  fail "a malformed master key disables secret storage"
 fi
 
 echo "--- type check ---"
