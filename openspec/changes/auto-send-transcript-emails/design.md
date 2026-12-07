@@ -132,8 +132,15 @@ migration and joins.
 `/api/cron/cleanup` gains a pass after the existing ones: find recordings with
 `status = 'completed'`, `email_sent_at IS NULL` and `transcribed_at` within the
 last 24 hours, and attempt a send for each. The window is what keeps the pass
-bounded and stops it from mailing the 20 recordings in the database snapshot
-that were transcribed before this feature existed.
+bounded and stops it from mailing the recordings in the database snapshot that
+were transcribed before this feature existed.
+
+One consequence is deliberate and worth stating plainly: a recording that
+finished within the last day *before* the first deploy is inside the window,
+so it is emailed once by the first nightly pass. The production database held
+one such recording at the time of writing. It is the owner's own transcript
+going to the owner's own address, and the alternative — a special case that
+excludes the oldest rows — would be a rule with no reason behind it.
 
 **Alternative:** an in-process retry queue. Rejected — it dies with the pm2
 restart and needs its own persistence. The cron pass already exists, already
@@ -205,6 +212,10 @@ because the SDK object is expensive to build — a plain `fetch` needs no cache.
   duplicate.
 - **[A missed email]** → Recovered by the nightly retry within 24 hours of the
   transcript. Beyond that window the email is dropped rather than mailed late.
+- **[A transcript from before the feature is mailed by the first nightly
+  pass]** → Only one, only if it finished within the last day before the
+  deploy, and only to the owner's own address. The alternative is a special
+  case in the retry query with no reason behind it.
 - **[The transcript email sends the owner's own content to a wrong address]** →
   The address is shown in the settings form next to the field it belongs to,
   and the stored value wins over the environment value, so an accidental
