@@ -85,7 +85,7 @@ else
   fail "the email link reads the app URL from a run-time variable"
 fi
 
-if grep -qE "process\.env\.NEXT_PUBLIC_APP_URL" src/lib/email.ts; then
+if grep -q "NEXT_PUBLIC_APP_URL" src/lib/email.ts; then
   fail "the email link does not read a build-time-frozen app URL"
 else
   pass "the email link does not read a build-time-frozen app URL"

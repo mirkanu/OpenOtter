@@ -91,15 +91,13 @@ export function resolveNotificationEmail(): string | null {
  * address in every production email. A plain server variable is read at RUN
  * time, from the environment of the process that sends the email.
  *
- * The `NEXT_PUBLIC_APP_URL` fallback is read by bracket access, which Next
- * does not rewrite, so it stays a runtime lookup too. It is there because
- * the variable is already set in the production environment; the server
- * variable is the one to configure.
+ * There is deliberately no fallback to the `NEXT_PUBLIC_` variable: Next
+ * freezes that one into the bundle too — by whatever route the code reaches
+ * for it — so a fallback to it would put a wrong address in the email rather
+ * than no address.
  */
 function appUrl(): string | null {
-  const raw =
-    process.env.OPENOTTER_APP_URL?.trim() ||
-    process.env["NEXT_PUBLIC_APP_URL"]?.trim();
+  const raw = process.env.OPENOTTER_APP_URL?.trim();
   return raw ? raw.replace(/\/+$/, "") : null;
 }
 
