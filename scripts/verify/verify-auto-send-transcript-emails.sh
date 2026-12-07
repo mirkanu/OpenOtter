@@ -133,6 +133,16 @@ else
   fail "the integration checks pass"
 fi
 
+echo "--- browser: the settings screen ---"
+# The client-side behaviour the HTTP checks cannot see: the Email section
+# renders, the target address saves and is refused when invalid, and the
+# credential input clears itself after a save.
+if node scripts/verify/settings-ui-check.mjs "http://127.0.0.1:$PORT"; then
+  pass "the browser checks pass"
+else
+  fail "the browser checks pass"
+fi
+
 echo "--- type check ---"
 if npm run type-check >"$WORK/type-check.log" 2>&1; then
   pass "npm run type-check passes"
