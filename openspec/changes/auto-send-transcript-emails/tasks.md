@@ -1,0 +1,43 @@
+# Tasks
+
+## 1. Storage and settings
+
+- [x] 1.1 Add `email_sent_at`, `email_claimed_at` and `email_error` to the idempotent migration block in `src/lib/database.ts`, and verify the three columns exist on `recordings` in a throwaway database after `getDatabase()` runs and that the migration is safe to run twice.
+- [x] 1.2 Add `resend_api_key` to `ELIGIBLE_CREDENTIALS` in `src/lib/secrets.ts` with a new `section` attribute (`"api-keys"` for the AssemblyAI key, `"email"` for the Resend key), and verify `listSecretState()` reports both with the correct section and that `getSecret("resend_api_key")` round-trips through encryption.
+- [x] 1.3 Read and write `notification_email` in the settings layer: `GET /api/settings` returns it and `PUT /api/settings` accepts it, validated with a `zod` email check, and verify an invalid or empty address is rejected with a 400 and leaves the stored value unchanged, and that a valid address is stored and returned.
+
+## 2. The email module
+
+- [x] 2.1 Create `src/lib/email.ts` with the address resolution (stored value first, then `NOTIFICATION_EMAIL` from the environment, then nothing), and verify that resolution returns the stored address when both exist, the environment address when only it exists, and null when neither does.
+- [x] 2.2 Implement the body assembly in `src/lib/email.ts`: every utterance prefixed with its speaker label (the custom name from `speaker_names_json` when present, otherwise the raw label), a header line with filename and date, and a trailing link to `${NEXT_PUBLIC_APP_URL}/recordings/<id>`, and verify the assembled body contains every passage, each labelled, and the link — including the fallback to the plain transcript text when the transcript has no utterances.
+- [x] 2.3 Implement the send in `src/lib/email.ts` as a single `POST https://api.resend.com/emails` with the bearer token from `getSecret("resend_api_key")`, a plain-text body, and a 10-second timeout, and verify that a missing credential and a non-2xx provider response both produce a recorded error instead of an unhandled throw.
+- [x] 2.4 Implement the claim-then-send record in `src/lib/email.ts`: claim the recording with a conditional `UPDATE ... WHERE email_claimed_at IS NULL AND email_sent_at IS NULL`, send, then set `email_sent_at` on success or release the claim and write `email_error` on failure, and verify that two calls for the same recording produce exactly one send and one `email_sent_at`, and that a failed send leaves `email_sent_at` null with the reason in `email_error`.
+
+## 3. Wiring the completion paths
+
+- [x] 3.1 Call the send from `GET /api/transcribe/[jobId]` after `saveRecording()` returns for a completed transcript, guarded so a failure never turns into an error response, and verify that a completed transcription sends one email and that an errored transcription sends none.
+- [x] 3.2 Call the same send from `reconcilePendingJobs()` in `src/lib/pending-jobs.ts` for a recovered completion, and verify the reconcile path sends an email for a job the client poll never saw.
+- [x] 3.3 Verify that when both paths observe the same completion, only one email is sent — the claim-then-send marker prevents the second send — by exercising the poll path and then the reconcile path against the same recording.
+
+## 4. Nightly retry
+
+- [x] 4.1 Add a retry pass to `/api/cron/cleanup` that finds recordings with `status = 'completed'`, `email_sent_at IS NULL` and `transcribed_at` within the last 24 hours, and attempts a send for each, and verify a recent unsent transcript is retried while a transcript completed more than a day ago is not.
+- [x] 4.2 Verify the retry pass cannot mail the pre-existing recordings in the database snapshot (transcribed before this feature existed), by running the pass against a copy of the snapshot and confirming no email is sent for a row outside the 24-hour window.
+
+## 5. Settings UI
+
+- [x] 5.1 Add an "Email" section to `src/components/SettingsForm.tsx` that renders the credentials whose section is `"email"` — so the Resend key appears under Email and the AssemblyAI key stays under API keys — and verify each section shows only its own credentials.
+- [x] 5.2 Add the target address field to the Email section, saving it through `PUT /api/settings` and reloading the stored value from the server-rendered props, and verify an invalid address shows an error and is not stored.
+- [x] 5.3 Verify the Resend key value never reaches the browser: the settings API responses and the server-rendered page are checked for the value, and only the fingerprint is shown. The input clearing and the Save/Clear toasts are client-side behaviour that this verifier cannot observe — there is no browser in the verification loop — so they are checked by hand in a browser, not by the verifier.
+
+## 6. Verification, documentation and rollout
+
+- [x] 6.1 Write `scripts/verify/verify-auto-send-transcript-emails.sh` covering: the three new columns exist; the Resend key is stored encrypted and its plaintext appears nowhere in the database file (main file **and** the `-wal`/`-shm` sidecars — the database runs in WAL mode, so a grep of the main file alone proves nothing); the settings API never returns a credential value; an invalid target address is rejected; and a completed transcript sends exactly one email while an errored one sends none — with the Resend API stubbed by a local HTTP server so no email is ever really sent.
+- [x] 6.2 Run `npm run type-check` and the verifier, and verify both pass.
+- [x] 6.3 Document the Email section in `README.md` (the two fields, that the key is encrypted and lives in the credential store, that the target address falls back to `NOTIFICATION_EMAIL`, and that the sender address comes from `OPENOTTER_RESEND_FROM`), and verify the documented steps match the implemented behaviour.
+- [ ] 6.4 Seed the production Resend key into the credential store through the app's own API (`PUT /api/settings/secret` with `name=resend_api_key`) using the value already in the shared estate env, set the target address in the browser, and verify a short memo produces exactly one email — without committing the key to the repository.
+
+## Workflow follow-up
+
+- Deploy to production: the build is made on the dev box and transferred to the VPS — no build on the production host. The previous build is kept on the VPS as the rollback artifact.
+- Close GitHub issue #7 with a comment describing what changed, what was verified, and what was deliberately left out.

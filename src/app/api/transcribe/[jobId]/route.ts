@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getTranscriptionResult } from "@/lib/assemblyai";
 import { saveRecording, updateTranscribedAt } from "@/lib/recording-store";
 import { clearPendingJob } from "@/lib/pending-jobs";
+import { sendTranscriptEmail } from "@/lib/email";
 import type { TranscriptResult } from "@/lib/types";
 
 // Disable caching for status endpoint
@@ -49,6 +50,20 @@ export async function GET(
         // Set transcribed_at when status is 'completed' (not on error)
         if (result.status === "completed" && recordingId) {
           updateTranscribedAt(recordingId, new Date().toISOString());
+
+          // Email the finished transcript to the owner. The send claims the
+          // recording first, so the nightly reconcile pass — which can see
+          // the same completion — cannot mail it twice. A failure here is
+          // recorded on the recording and must never fail the poll: the
+          // transcript is already saved.
+          try {
+            await sendTranscriptEmail(recordingId);
+          } catch (e) {
+            console.warn(
+              `[email] failed to send transcript email for ${recordingId}:`,
+              e
+            );
+          }
         }
 
         // Primary path by which a fast-path job leaves the pending table

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { saveRecording, getAllRecordings } from "@/lib/recording-store";
+import { saveRecording, getAllRecordings, updateTranscribedAt } from "@/lib/recording-store";
+import { sendTranscriptEmail } from "@/lib/email";
 import type { TranscriptResult } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -52,6 +53,23 @@ export async function POST(request: NextRequest) {
       filename,
       filepath
     );
+
+    // A completed transcript is emailed to the owner. The send claims the
+    // recording, so the other completion paths cannot mail it twice. A
+    // failure is recorded on the recording and never fails the save.
+    if (transcript.status === "completed") {
+      // Set transcribed_at here too, so a transcript saved through this
+      // route falls inside the nightly retry window like the others.
+      updateTranscribedAt(recordingId, new Date().toISOString());
+      try {
+        await sendTranscriptEmail(recordingId);
+      } catch (e) {
+        console.warn(
+          `[email] failed to send transcript email for ${recordingId}:`,
+          e
+        );
+      }
+    }
 
     return NextResponse.json(
       { id: recordingId, message: "Recording saved" },

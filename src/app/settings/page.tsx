@@ -1,6 +1,8 @@
 import { getStorageStats } from "@/lib/vercel-blob";
 import { getDatabase } from "@/lib/database";
 import { isSecretStorageReady, listSecretState } from "@/lib/secrets";
+import { getNotificationEmail } from "@/lib/settings";
+import { resolveNotificationEmail } from "@/lib/email";
 import { SettingsForm } from "@/components/SettingsForm";
 
 export const dynamic = "force-dynamic";
@@ -25,6 +27,8 @@ export default async function SettingsPage() {
         initialStats={initialStats}
         initialSecrets={listSecretState()}
         secretStorageReady={isSecretStorageReady()}
+        initialNotificationEmail={getNotificationEmail()}
+        effectiveNotificationEmail={resolveNotificationEmail()}
       />
     </main>
   );
