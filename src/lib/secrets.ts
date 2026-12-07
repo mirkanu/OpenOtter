@@ -9,10 +9,18 @@ import { getDatabase } from './database';
  * cron's bearer secret) and credentials for features no code reads yet do not
  * qualify. See openspec/changes/settings-api-key-management/.
  */
+/**
+ * The settings section a credential is presented under. The settings screen
+ * renders one section per value, so the Resend key sits under "Email" and the
+ * AssemblyAI key under "API keys".
+ */
+export type CredentialSection = "api-keys" | "email";
+
 export interface EligibleCredential {
   name: string;
   label: string;
   description: string;
+  section: CredentialSection;
 }
 
 export const ELIGIBLE_CREDENTIALS: readonly EligibleCredential[] = [
@@ -21,6 +29,14 @@ export const ELIGIBLE_CREDENTIALS: readonly EligibleCredential[] = [
     label: "AssemblyAI API key",
     description:
       "Used to transcribe uploads. Get it from assemblyai.com under Settings → API keys.",
+    section: "api-keys",
+  },
+  {
+    name: "resend_api_key",
+    label: "Resend API key",
+    description:
+      "Used to email you a transcript when one finishes. Get it from resend.com under API keys.",
+    section: "email",
   },
 ];
 
@@ -49,6 +65,7 @@ export interface SecretState {
   name: string;
   label: string;
   description: string;
+  section: CredentialSection;
   isSet: boolean;
   fingerprint: string | null;
   updatedAt: string | null;
@@ -155,6 +172,7 @@ export function listSecretState(): SecretState[] {
       name: credential.name,
       label: credential.label,
       description: credential.description,
+      section: credential.section,
       isSet: Boolean(row),
       fingerprint: row?.fingerprint ?? null,
       updatedAt: row?.updated_at ?? null,

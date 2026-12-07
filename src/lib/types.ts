@@ -67,6 +67,10 @@ export interface RecordingMetadata {
   recorded_at?: string;      // ISO string from audio file metadata (music-metadata); null if not embedded
   transcribed_at?: string;   // ISO string set when AssemblyAI transcription status becomes 'completed'
   speaker_names?: Record<string, string>;  // original speaker label -> custom display name
+  // Transcript email delivery state (added by auto-send-transcript-emails)
+  email_sent_at?: string | null;    // ISO/SQLite datetime — set once the email went out
+  email_claimed_at?: string | null; // set while a send is in flight
+  email_error?: string | null;      // why the last send failed
   // Retention state (added by retention plan)
   pinned?: number;             // 0 | 1 (SQLite INTEGER)
   pinned_until?: string | null;

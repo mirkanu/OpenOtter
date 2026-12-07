@@ -11,6 +11,10 @@ interface SettingsFormProps {
   initialStats: { totalFiles: number; totalSize: number; uploadDir: string };
   initialSecrets: SecretState[];
   secretStorageReady: boolean;
+  /** The stored target address, or null when the owner has not set one. */
+  initialNotificationEmail: string | null;
+  /** The address that will actually be used (stored value wins). */
+  effectiveNotificationEmail: string | null;
 }
 
 // Receives the snapshot taken by the server-component shell and PUTs
@@ -24,12 +28,18 @@ export function SettingsForm({
   initialStats,
   initialSecrets,
   secretStorageReady,
+  initialNotificationEmail,
+  effectiveNotificationEmail,
 }: SettingsFormProps) {
   const [retentionDays, setRetentionDays] = useState<number>(initialRetentionDays);
   const [saving, setSaving] = useState(false);
   const [secrets, setSecrets] = useState<SecretState[]>(initialSecrets);
   const [secretValues, setSecretValues] = useState<Record<string, string>>({});
   const [busySecret, setBusySecret] = useState<string | null>(null);
+  const [notificationEmail, setNotificationEmail] = useState<string>(
+    initialNotificationEmail ?? ""
+  );
+  const [savingEmail, setSavingEmail] = useState(false);
 
   async function handleSave() {
     if (retentionDays < 1 || retentionDays > 365) {
@@ -52,6 +62,33 @@ export function SettingsForm({
       toast.error(err instanceof Error ? err.message : "Failed to save settings");
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleSaveEmail() {
+    const value = notificationEmail.trim();
+    if (!value) {
+      toast.error("An email address is required");
+      return;
+    }
+    setSavingEmail(true);
+    try {
+      const res = await fetch("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ notification_email: value }),
+      });
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        throw new Error(body.error ?? `HTTP ${res.status}`);
+      }
+      toast.success("Email address saved");
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to save the email address"
+      );
+    } finally {
+      setSavingEmail(false);
     }
   }
 
@@ -118,6 +155,55 @@ export function SettingsForm({
     }
   }
 
+  // Each credential carries the section it belongs to, so the API keys and
+  // the email section each render only their own.
+  const apiKeySecrets = secrets.filter((s) => s.section === "api-keys");
+  const emailSecrets = secrets.filter((s) => s.section === "email");
+
+  function renderSecret(secret: SecretState) {
+    return (
+      <div key={secret.name} className="space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <label className="text-sm font-medium">{secret.label}</label>
+          <span className="text-xs text-muted-foreground">
+            {secret.isSet ? `set · ${secret.fingerprint}` : "not set"}
+          </span>
+        </div>
+        <p className="text-xs text-muted-foreground">{secret.description}</p>
+        <div className="flex gap-2">
+          <Input
+            type="password"
+            autoComplete="off"
+            placeholder={secret.isSet ? "Enter a new value to replace it" : "Paste the API key"}
+            value={secretValues[secret.name] ?? ""}
+            disabled={!secretStorageReady || busySecret === secret.name}
+            onChange={(e) =>
+              setSecretValues((current) => ({
+                ...current,
+                [secret.name]: e.target.value,
+              }))
+            }
+          />
+          <Button
+            onClick={() => handleSaveSecret(secret.name)}
+            disabled={!secretStorageReady || busySecret === secret.name}
+          >
+            {busySecret === secret.name ? "…" : "Save"}
+          </Button>
+          {secret.isSet && (
+            <Button
+              variant="outline"
+              onClick={() => handleClearSecret(secret.name, secret.label)}
+              disabled={busySecret === secret.name}
+            >
+              Clear
+            </Button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6 max-w-md">
       <div>
@@ -153,47 +239,35 @@ export function SettingsForm({
           </p>
         )}
 
-        {secrets.map((secret) => (
-          <div key={secret.name} className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <label className="text-sm font-medium">{secret.label}</label>
-              <span className="text-xs text-muted-foreground">
-                {secret.isSet ? `set · ${secret.fingerprint}` : "not set"}
-              </span>
-            </div>
-            <p className="text-xs text-muted-foreground">{secret.description}</p>
-            <div className="flex gap-2">
-              <Input
-                type="password"
-                autoComplete="off"
-                placeholder={secret.isSet ? "Enter a new value to replace it" : "Paste the API key"}
-                value={secretValues[secret.name] ?? ""}
-                disabled={!secretStorageReady || busySecret === secret.name}
-                onChange={(e) =>
-                  setSecretValues((current) => ({
-                    ...current,
-                    [secret.name]: e.target.value,
-                  }))
-                }
-              />
-              <Button
-                onClick={() => handleSaveSecret(secret.name)}
-                disabled={!secretStorageReady || busySecret === secret.name}
-              >
-                {busySecret === secret.name ? "…" : "Save"}
-              </Button>
-              {secret.isSet && (
-                <Button
-                  variant="outline"
-                  onClick={() => handleClearSecret(secret.name, secret.label)}
-                  disabled={busySecret === secret.name}
-                >
-                  Clear
-                </Button>
-              )}
-            </div>
-          </div>
-        ))}
+        {apiKeySecrets.map(renderSecret)}
+      </div>
+
+      <div className="border-t pt-4 space-y-4">
+        <h2 className="text-sm font-medium">Email</h2>
+        <p className="text-xs text-muted-foreground">
+          When a transcript finishes, it is emailed to the address below.
+        </p>
+
+        <div className="space-y-2">
+          <label className="text-sm font-medium block">Target email address</label>
+          <Input
+            type="email"
+            autoComplete="off"
+            placeholder="you@example.com"
+            value={notificationEmail}
+            onChange={(e) => setNotificationEmail(e.target.value)}
+          />
+          <p className="text-xs text-muted-foreground">
+            {effectiveNotificationEmail
+              ? `Transcripts are sent to ${effectiveNotificationEmail}.`
+              : "No address is set, so no transcript emails are sent yet."}
+          </p>
+          <Button onClick={handleSaveEmail} disabled={savingEmail}>
+            {savingEmail ? "Saving…" : "Save address"}
+          </Button>
+        </div>
+
+        {emailSecrets.map(renderSecret)}
       </div>
 
       <div className="border-t pt-4">

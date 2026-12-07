@@ -1,6 +1,7 @@
 import { getDatabase } from './database';
 import { getTranscriptionResult } from './assemblyai';
 import { saveRecording, updateTranscribedAt } from './recording-store';
+import { sendTranscriptEmail } from './email';
 
 /**
  * Pending transcription jobs that the server has submitted to AssemblyAI but
@@ -127,6 +128,17 @@ export async function reconcilePendingJobs(): Promise<ReconcileResult> {
         );
         if (result.status === 'completed') {
           updateTranscribedAt(id, new Date().toISOString());
+
+          // A job the client never saw completed still gets its transcript
+          // emailed. The send claims the recording, so if the client poll
+          // and this pass both observe the completion, only one email goes
+          // out. A failure is recorded on the recording and does not stop
+          // the reconcile.
+          try {
+            await sendTranscriptEmail(id, result.text);
+          } catch (e) {
+            console.warn(`[reconcile] email send failed for ${id}:`, e);
+          }
         }
         clearPendingJob(row.job_id);
         reconciled++;

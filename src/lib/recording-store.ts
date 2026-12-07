@@ -138,7 +138,8 @@ export function getAllRecordings(): RecordingMetadata[] {
     SELECT id, filename, filepath, status, audio_duration, confidence, speaker_count,
            utterances_json, created_at, updated_at, file_created_at, recorded_at, transcribed_at,
            speaker_names_json,
-           pinned, pinned_until, delete_after, kept_at, audio_expired
+           pinned, pinned_until, delete_after, kept_at, audio_expired,
+           email_sent_at, email_claimed_at, email_error
     FROM recordings
     ORDER BY created_at DESC
   `).all() as any[];
@@ -163,6 +164,9 @@ export function getAllRecordings(): RecordingMetadata[] {
     delete_after: row.delete_after as string | null | undefined,
     kept_at: row.kept_at as string | null | undefined,
     audio_expired: row.audio_expired as number | undefined,
+    email_sent_at: row.email_sent_at as string | null | undefined,
+    email_claimed_at: row.email_claimed_at as string | null | undefined,
+    email_error: row.email_error as string | null | undefined,
   }));
 }
 
@@ -173,7 +177,8 @@ export function getRecordingById(id: string): RecordingMetadata | null {
     SELECT id, filename, filepath, status, audio_duration, confidence, speaker_count,
            utterances_json, created_at, updated_at, file_created_at, recorded_at, transcribed_at,
            speaker_names_json,
-           pinned, pinned_until, delete_after, kept_at, audio_expired
+           pinned, pinned_until, delete_after, kept_at, audio_expired,
+           email_sent_at, email_claimed_at, email_error
     FROM recordings
     WHERE id = ?
   `).get(id) as any;
@@ -200,6 +205,9 @@ export function getRecordingById(id: string): RecordingMetadata | null {
     delete_after: row.delete_after as string | null | undefined,
     kept_at: row.kept_at as string | null | undefined,
     audio_expired: row.audio_expired as number | undefined,
+    email_sent_at: row.email_sent_at as string | null | undefined,
+    email_claimed_at: row.email_claimed_at as string | null | undefined,
+    email_error: row.email_error as string | null | undefined,
   };
 }
 

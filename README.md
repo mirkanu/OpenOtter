@@ -4,12 +4,13 @@
 
 > **100% AI-generated:** No code was written by hand. Every file was produced by [Claude Code](https://claude.ai/claude-code) via the [GSD workflow](https://github.com/open-gsd/gsd-core). The author is a non-programmer building personal tools with AI. PRs are welcome — if one arrives, Claude Code will review and merge it. Issues are unlikely to receive a response.
 
-Otter.ai costs £20/month. This costs pennies. OpenOtter is a mobile-first web app that takes an audio file — from iPhone Voice Memos or any recorder — transcribes it with speaker diarization (who said what), and stores the result as a browsable, searchable transcript with an audio player. The next version will push the transcript and an AI-generated summary directly into Notion and send an email notification when it's done, so you can upload on your phone, pocket it, and find the finished page in Notion a few minutes later.
+Otter.ai costs £20/month. This costs pennies. OpenOtter is a mobile-first web app that takes an audio file — from iPhone Voice Memos or any recorder — transcribes it with speaker diarization (who said what), and stores the result as a browsable, searchable transcript with an audio player. A finished transcript is emailed to you, so you can upload on your phone, pocket it, and read it later. The next version will push the transcript and an AI-generated summary directly into Notion.
 
 ## Features
 
 - Upload MP3, WAV, or M4A files directly from iPhone (Safari-compatible file picker)
 - Speaker diarization — transcript shows who said what, not just a wall of text
+- Transcript emails — a finished transcript arrives in your inbox, with the whole thing and a link back to the app
 - Synchronized audio player — tap any line in the transcript to jump to that moment
 - Recordings library with date, duration, and speaker count at a glance
 - Dark mode, mobile-first layout, instant skeleton loading states
@@ -42,9 +43,19 @@ Otter.ai costs £20/month. This costs pennies. OpenOtter is a mobile-first web a
    ```
    OPENOTTER_SETTINGS_KEY=<base64 of 32 random bytes>
    ```
-   Generate one with `openssl rand -base64 32`. Everything else that is not
-   implemented yet — the email provider, the AI-summary provider — has no
-   setting in the environment either.
+   Generate one with `openssl rand -base64 32`.
+
+   To have transcripts emailed to you, also open `/settings` → **Email** and
+   paste the Resend API key there, then enter the address to send to. See
+   [Emailing yourself a transcript](#emailing-yourself-a-transcript).
+
+   The environment also holds two non-secret values that the email feature
+   uses: the sender address and a fallback recipient.
+
+   ```
+   OPENOTTER_RESEND_FROM=OpenOtter <noreply@yourdomain.com>
+   NOTIFICATION_EMAIL=you@example.com
+   ```
 
 4. **Create upload and database directories:**
    ```bash
@@ -67,8 +78,9 @@ Otter.ai costs £20/month. This costs pennies. OpenOtter is a mobile-first web a
 ## Managing API keys in the browser
 
 `/settings` has an **API keys** section where the owner can set the
-credentials the app uses — currently only the AssemblyAI API key, the one
-credential that can be obtained in a browser without touching a terminal.
+credentials the app uses — the AssemblyAI API key and the Resend API key, the
+two credentials that can be obtained in a browser without touching a
+terminal.
 
 - The value is **encrypted at rest** (AES-256-GCM) in the SQLite database and
   is never sent back to the browser. The screen shows only whether a key is set
@@ -77,7 +89,9 @@ credential that can be obtained in a browser without touching a terminal.
   takes effect immediately — no PM2 restart.
 - Only browser-obtainable credentials belong here. Machine-to-machine secrets
   (the cleanup cron's bearer secret) and credentials for features no code reads
-  yet (email, AI summaries) are deliberately excluded.
+  yet (AI summaries) are deliberately excluded.
+- Each credential is presented in the section that owns it: the AssemblyAI key
+  under **API keys**, the Resend key under **Email**.
 
 The encryption key lives in the environment and never in the database:
 
@@ -96,9 +110,37 @@ Keep the same value in every environment that shares a database — losing it
 makes stored credentials undecryptable (they can simply be entered again in
 the browser).
 
+## Emailing yourself a transcript
+
+When a transcription finishes successfully, the app emails it to you. Open
+`/settings` → **Email** and set two things:
+
+- **Resend API key** — a credential, encrypted in the database exactly like
+  the AssemblyAI key and never returned to the browser. Get it from
+  [resend.com/api-keys](https://resend.com/api-keys).
+- **Target email address** — a plain setting, validated as an email address.
+  This is where the transcript goes.
+
+The email carries the whole transcript, one passage per line, each labelled
+with its speaker (your own speaker names are used when you have renamed them),
+plus a link back to the recording in the app. A failed transcription sends
+nothing.
+
+Two environment values feed the feature:
+
+| Variable | What it does |
+|----------|--------------|
+| `OPENOTTER_RESEND_FROM` | The sender address, e.g. `OpenOtter <noreply@yourdomain.com>`. The domain must be verified in Resend. Not configurable in the app. |
+| `NOTIFICATION_EMAIL` | The fallback recipient, used when no target address is set in the app. A target address set in the app always wins. |
+
+A transcript is emailed exactly once, even when both the browser poll and the
+nightly reconcile pass see the same completion. If a send fails, the reason is
+recorded on the recording and the nightly cleanup job retries it within a
+day — the transcript itself is never affected.
+
 ## Roadmap
 
-**v2 — Integrations (next):** Notion OAuth so the app can write to your workspace, AI-generated summaries via Claude, and email notifications (success with a Notion link, failure with error details). The full loop: upload on your phone → Notion page appears a few minutes later with a summary in your inbox.
+**v2 — Integrations (next):** Notion OAuth so the app can write to your workspace, and AI-generated summaries via Claude. Transcript emails (with the transcript itself) already work; v2 adds the summary and the Notion link to them. The full loop: upload on your phone → Notion page appears a few minutes later with a summary in your inbox.
 
 **Long-term:** The Notion OAuth integration in v2 will be built behind a thin abstraction layer so it can be swapped out for [Nango](https://nango.dev/) — a managed OAuth platform that handles token refresh, provider quirks, and multi-user credential storage. Nango is overkill for a single-user personal tool, but designing v2 with a clean provider interface means adding it later (and with it, support for other services beyond Notion) is a small lift rather than a rewrite.
 

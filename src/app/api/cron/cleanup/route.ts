@@ -5,6 +5,7 @@ import path from "path";
 import { getDatabase } from "@/lib/database";
 import { UPLOAD_DIR } from "@/lib/upload-paths";
 import { reconcilePendingJobs } from "@/lib/pending-jobs";
+import { retryUnsentTranscripts } from "@/lib/email";
 
 export const dynamic = "force-dynamic";
 
@@ -142,6 +143,20 @@ export async function POST(request: NextRequest) {
     }
   }
 
+  // --- Pass 3: retry transcript emails that never went out. ---
+  // A send that failed (provider down, key missing) leaves the recording
+  // un-emailed. This pass retries the ones that finished within the last
+  // day; older ones are dropped rather than mailed weeks later.
+  let emailRetry = { sent: 0, failed: 0, skipped: 0 };
+  try {
+    emailRetry = await retryUnsentTranscripts();
+    if (emailRetry.sent > 0 || emailRetry.failed > 0) {
+      console.log(`[cleanup] email retry: ${JSON.stringify(emailRetry)}`);
+    }
+  } catch (e) {
+    console.warn("[cleanup] email retry pass failed:", e);
+  }
+
   const durationMs = Date.now() - start;
   console.log(
     `[cleanup] done in ${durationMs}ms — ${expiredRows} rows expired, ${deletedFiles} files`
@@ -152,5 +167,6 @@ export async function POST(request: NextRequest) {
     deletedFiles,
     durationMs,
     ...reconcile,
+    emailRetry,
   });
 }

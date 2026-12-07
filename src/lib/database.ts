@@ -55,6 +55,23 @@ function runMigrations(db: Database.Database): void {
     db.exec('ALTER TABLE recordings ADD COLUMN speaker_names_json TEXT');
   }
 
+  // --- Transcript email delivery (added by auto-send-transcript-emails) ---
+  // email_sent_at: set when the transcript email went out. Its presence is
+  // the "already emailed" marker, so no transcript is ever mailed twice.
+  // email_claimed_at: set BEFORE the send is attempted, by whichever caller
+  // won the claim. Claiming first means a process death between the claim and
+  // the send loses one email rather than sending two.
+  // email_error: the reason the last send failed. Cleared on success.
+  if (!names.has('email_sent_at')) {
+    db.exec('ALTER TABLE recordings ADD COLUMN email_sent_at TEXT');
+  }
+  if (!names.has('email_claimed_at')) {
+    db.exec('ALTER TABLE recordings ADD COLUMN email_claimed_at TEXT');
+  }
+  if (!names.has('email_error')) {
+    db.exec('ALTER TABLE recordings ADD COLUMN email_error TEXT');
+  }
+
   // --- Retention columns (added by 261021-d8r) ---
   if (!names.has('pinned')) {
     db.exec('ALTER TABLE recordings ADD COLUMN pinned INTEGER DEFAULT 0');
