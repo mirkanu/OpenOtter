@@ -334,18 +334,29 @@ async function main() {
   );
 
   // ---- The nightly retry pass ----
+  // The retry pass selects on the ATTEMPT marker: the app observed the
+  // transcript and took responsibility for delivering it. A transcript the
+  // app never observed — one that predates the feature — is excluded
+  // structurally, whatever its date.
   const recentId = "rec-recent-unsent";
   const oldId = "rec-old-unsent";
+  const unobservedId = "rec-unobserved";
   db.prepare(
     `INSERT OR REPLACE INTO recordings
-       (id, filename, filepath, status, utterances_json, created_at, updated_at, transcribed_at)
-     VALUES (?, ?, ?, 'completed', ?, datetime('now'), datetime('now'), datetime('now', '-2 hours'))`
+       (id, filename, filepath, status, utterances_json, created_at, updated_at, transcribed_at, email_attempted_at)
+     VALUES (?, ?, ?, 'completed', ?, datetime('now'), datetime('now'), datetime('now', '-2 hours'), datetime('now', '-2 hours'))`
   ).run(recentId, "recent.m4a", "/tmp/openotter-verify/recent.m4a", JSON.stringify([{ speaker: "A", text: "Recent passage.", start: 0, end: 1, confidence: 1 }]));
   db.prepare(
     `INSERT OR REPLACE INTO recordings
-       (id, filename, filepath, status, utterances_json, created_at, updated_at, transcribed_at)
-     VALUES (?, ?, ?, 'completed', ?, datetime('now'), datetime('now'), datetime('now', '-3 days'))`
+       (id, filename, filepath, status, utterances_json, created_at, updated_at, transcribed_at, email_attempted_at)
+     VALUES (?, ?, ?, 'completed', ?, datetime('now'), datetime('now'), datetime('now', '-3 days'), datetime('now', '-3 days'))`
   ).run(oldId, "old.m4a", "/tmp/openotter-verify/old.m4a", JSON.stringify([{ speaker: "A", text: "Old passage.", start: 0, end: 1, confidence: 1 }]));
+  // Recent, but the app never observed it — so it was never owed an email.
+  db.prepare(
+    `INSERT OR REPLACE INTO recordings
+       (id, filename, filepath, status, utterances_json, created_at, updated_at, transcribed_at)
+     VALUES (?, ?, ?, 'completed', ?, datetime('now'), datetime('now'), datetime('now', '-1 hours'))`
+  ).run(unobservedId, "unobserved.m4a", "/tmp/openotter-verify/unobserved.m4a", JSON.stringify([{ speaker: "A", text: "Unobserved passage.", start: 0, end: 1, confidence: 1 }]));
 
   const beforeRetry = emailCount();
   await fetch(`${BASE_URL}/api/cron/cleanup`, {
@@ -363,12 +374,17 @@ async function main() {
     !retryEmails.some((e) => String(e.text ?? "").includes("Old passage.")),
     `emails=${retryEmails.length}`
   );
+  expect(
+    "the retry pass does not email a transcript the app never observed",
+    !retryEmails.some((e) => String(e.text ?? "").includes("Unobserved passage.")),
+    `emails=${retryEmails.length}`
+  );
 
   // ---- A failed send is recorded and does not fail the transcript ----
   db.prepare(
     `INSERT OR REPLACE INTO recordings
-       (id, filename, filepath, status, utterances_json, created_at, updated_at, transcribed_at)
-     VALUES (?, ?, ?, 'completed', ?, datetime('now'), datetime('now'), datetime('now', '-1 hours'))`
+       (id, filename, filepath, status, utterances_json, created_at, updated_at, transcribed_at, email_attempted_at)
+     VALUES (?, ?, ?, 'completed', ?, datetime('now'), datetime('now'), datetime('now', '-1 hours'), datetime('now', '-1 hours'))`
   ).run("rec-failing", "failing.m4a", "/tmp/openotter-verify/failing.m4a", JSON.stringify([{ speaker: "A", text: "Failing passage.", start: 0, end: 1, confidence: 1 }]));
   db.prepare("UPDATE settings SET value = ? WHERE key = 'notification_email'").run("fail@example.com");
 

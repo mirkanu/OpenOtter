@@ -89,17 +89,34 @@ async function main() {
     `selected=${selected.length} of ${completed} completed`
   );
 
-  // A row from today WOULD be selected — the window is what excludes the
-  // old ones, not an accidental always-empty query.
+  // A row the app OBSERVED — and therefore took responsibility for
+  // delivering — is selected, whatever its transcript date. This is what
+  // makes the exclusion structural rather than a matter of the calendar.
+  db.prepare(
+    `UPDATE recordings SET email_attempted_at = datetime('now', '-1 hours')
+      WHERE id = (SELECT id FROM recordings WHERE status = 'completed' LIMIT 1)`
+  ).run();
+  const afterAttempt = db.prepare(email.UNSENT_RETRY_SQL).all();
+  expect(
+    "a recording the app observed is selected",
+    afterAttempt.length === 1,
+    `selected=${afterAttempt.length}`
+  );
+
+  // A recording the app never observed stays out, even when it is recent.
+  db.prepare(
+    `UPDATE recordings SET email_attempted_at = NULL
+      WHERE id = (SELECT id FROM recordings WHERE status = 'completed' LIMIT 1)`
+  ).run();
   db.prepare(
     `UPDATE recordings SET transcribed_at = datetime('now', '-1 hours')
       WHERE id = (SELECT id FROM recordings WHERE status = 'completed' LIMIT 1)`
   ).run();
-  const afterBackdate = db.prepare(email.UNSENT_RETRY_SQL).all();
+  const afterRecentUnobserved = db.prepare(email.UNSENT_RETRY_SQL).all();
   expect(
-    "a recording transcribed today would be selected",
-    afterBackdate.length === 1,
-    `selected=${afterBackdate.length}`
+    "a recent recording the app never observed is still not selected",
+    afterRecentUnobserved.length === 0,
+    `selected=${afterRecentUnobserved.length}`
   );
 
   db.close();

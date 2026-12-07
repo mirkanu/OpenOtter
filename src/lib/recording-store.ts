@@ -100,13 +100,18 @@ export function saveRecording(
   // and never derived from the transcript, so a promotion must not clobber it.
   // created_at is preserved so the row keeps its original ordering.
   if (existing.status === 'error' && status === 'completed') {
+    // transcribed_at is deliberately NOT set here. The caller stamps it with
+    // updateTranscribedAt(), which only fills a NULL value and reports
+    // whether it did — that report is how the caller knows this transcript
+    // has just become available and should be emailed. Setting it here
+    // would consume that signal, and the promoted transcript would never be
+    // delivered.
     db.prepare(
       `UPDATE recordings SET
          filename = ?, status = ?, updated_at = datetime('now'),
          audio_duration = ?, confidence = ?, speaker_count = ?,
          utterances_json = ?, file_created_at = ?, recorded_at = ?,
          transcript_text = ?,
-         transcribed_at = datetime('now'),
          delete_after = datetime('now', '+' || COALESCE((SELECT value FROM settings WHERE key='default_retention_days'), '7') || ' days')
        WHERE id = ?`
     ).run(
@@ -131,21 +136,28 @@ export function saveRecording(
 /**
  * Stamps the moment a transcript was obtained.
  *
- * Only fills a NULL value. `transcribed_at` records WHEN THE TRANSCRIPT WAS
- * OBTAINED, and a recording can be observed more than once: uploads are
- * content-addressed by sha256, so re-uploading the same memo yields the same
- * filepath, and `saveRecording` then returns the EXISTING row rather than
- * inserting a new one. Overwriting the timestamp on every observation would
- * make an old recording look freshly transcribed — which matters now that
- * the transcript-email retry window is measured from this column, since a
- * re-stamped old recording would be mailed by the nightly pass.
+ * Only fills a NULL value, and reports whether it did. `transcribed_at`
+ * records WHEN THE TRANSCRIPT WAS OBTAINED, and a recording can be observed
+ * more than once: uploads are content-addressed by sha256, so re-uploading
+ * the same memo yields the same filepath, and `saveRecording` then returns
+ * the EXISTING row rather than inserting a new one. Overwriting the
+ * timestamp on every observation would make an old recording look freshly
+ * transcribed.
+ *
+ * The return value is therefore also the answer to "is this the first time
+ * this transcript completed?". True means the transcript just became
+ * available and should be delivered; false means it was already known, so
+ * the caller must not treat the observation as a new completion.
  */
-export function updateTranscribedAt(id: string, transcribedAt: string): void {
+export function updateTranscribedAt(id: string, transcribedAt: string): boolean {
   const db = getDatabase();
-  db.prepare(
-    `UPDATE recordings SET transcribed_at = ?, updated_at = datetime('now')
-      WHERE id = ? AND transcribed_at IS NULL`
-  ).run(transcribedAt, id);
+  const result = db
+    .prepare(
+      `UPDATE recordings SET transcribed_at = ?, updated_at = datetime('now')
+        WHERE id = ? AND transcribed_at IS NULL`
+    )
+    .run(transcribedAt, id);
+  return result.changes === 1;
 }
 
 export function getAllRecordings(): RecordingMetadata[] {

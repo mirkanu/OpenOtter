@@ -47,22 +47,31 @@ export async function GET(
           recordedAt
         );
 
-        // Set transcribed_at when status is 'completed' (not on error)
+        // Set transcribed_at when status is 'completed' (not on error).
+        // It reports whether the transcript JUST completed: a recording can
+        // be observed more than once (uploads are content-addressed, so
+        // re-uploading the same memo returns the existing row), and only a
+        // first completion is a new transcript to deliver.
         if (result.status === "completed" && recordingId) {
-          updateTranscribedAt(recordingId, new Date().toISOString());
+          const justCompleted = updateTranscribedAt(
+            recordingId,
+            new Date().toISOString()
+          );
 
-          // Email the finished transcript to the owner. The send claims the
-          // recording first, so the nightly reconcile pass — which can see
-          // the same completion — cannot mail it twice. A failure here is
-          // recorded on the recording and must never fail the poll: the
-          // transcript is already saved.
-          try {
-            await sendTranscriptEmail(recordingId);
-          } catch (e) {
-            console.warn(
-              `[email] failed to send transcript email for ${recordingId}:`,
-              e
-            );
+          if (justCompleted) {
+            // Email the finished transcript to the owner. The send claims the
+            // recording first, so the nightly reconcile pass — which can see
+            // the same completion — cannot mail it twice. A failure here is
+            // recorded on the recording and must never fail the poll: the
+            // transcript is already saved.
+            try {
+              await sendTranscriptEmail(recordingId);
+            } catch (e) {
+              console.warn(
+                `[email] failed to send transcript email for ${recordingId}:`,
+                e
+              );
+            }
           }
         }
 

@@ -59,15 +59,22 @@ export async function POST(request: NextRequest) {
     // failure is recorded on the recording and never fails the save.
     if (transcript.status === "completed") {
       // Set transcribed_at here too, so a transcript saved through this
-      // route falls inside the nightly retry window like the others.
-      updateTranscribedAt(recordingId, new Date().toISOString());
-      try {
-        await sendTranscriptEmail(recordingId);
-      } catch (e) {
-        console.warn(
-          `[email] failed to send transcript email for ${recordingId}:`,
-          e
-        );
+      // route is delivered like the others. It reports whether the
+      // transcript JUST completed — only a first completion is a new
+      // transcript to deliver.
+      const justCompleted = updateTranscribedAt(
+        recordingId,
+        new Date().toISOString()
+      );
+      if (justCompleted) {
+        try {
+          await sendTranscriptEmail(recordingId);
+        } catch (e) {
+          console.warn(
+            `[email] failed to send transcript email for ${recordingId}:`,
+            e
+          );
+        }
       }
     }
 

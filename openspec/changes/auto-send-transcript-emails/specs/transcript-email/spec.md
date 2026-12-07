@@ -91,19 +91,27 @@ transcription is observed by more than one path.
 - **WHEN** sending a transcript email did not succeed
 - **THEN** the recording is not marked as emailed
 
+#### Scenario: A retry after an uncertain outcome does not send a second copy
+- **WHEN** a send did not report a clear result and is attempted again
+- **THEN** the provider returns the original outcome rather than delivering a second copy of the same transcript
+
 ### Requirement: A failed send does not fail the transcript
 The system SHALL keep the transcript and the recording intact when sending
 fails, SHALL record the reason, and SHALL retry a send that failed for a
-transcript completed recently.
+transcript it took responsibility for.
 
 #### Scenario: The provider rejects the send
 - **WHEN** the email provider rejects the send
 - **THEN** the transcript is still stored and readable in the app and the failure reason is recorded
 
 #### Scenario: A failed send is retried
-- **WHEN** a transcript completed within the last day was not emailed
+- **WHEN** the system took responsibility for delivering a transcript within the last day and the email did not go out
 - **THEN** the nightly pass attempts to send its email again
 
 #### Scenario: A transcript older than the retry window is not retried
-- **WHEN** a transcript completed more than a day ago was not emailed
+- **WHEN** the system took responsibility for delivering a transcript more than a day ago and the email did not go out
 - **THEN** the nightly pass does not attempt to send its email
+
+#### Scenario: A transcript the system never took responsibility for is not emailed
+- **WHEN** a transcript was completed before the system observed it, and no email was ever owed for it
+- **THEN** no email is sent for it, at any later time

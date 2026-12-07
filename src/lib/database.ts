@@ -71,12 +71,20 @@ function runMigrations(db: Database.Database): void {
   // email_claimed_at: set BEFORE the send is attempted, by whichever caller
   // won the claim. Claiming first means a process death between the claim and
   // the send loses one email rather than sending two.
+  // email_attempted_at: set the FIRST time the app observes a transcript as
+  // completed, whether or not an email went out. This is what separates a
+  // transcript the feature was ever asked to deliver from one that predates
+  // it — the nightly retry uses it, so the backlog is excluded by
+  // construction rather than by whichever day of the month it falls on.
   // email_error: the reason the last send failed. Cleared on success.
   if (!names.has('email_sent_at')) {
     db.exec('ALTER TABLE recordings ADD COLUMN email_sent_at TEXT');
   }
   if (!names.has('email_claimed_at')) {
     db.exec('ALTER TABLE recordings ADD COLUMN email_claimed_at TEXT');
+  }
+  if (!names.has('email_attempted_at')) {
+    db.exec('ALTER TABLE recordings ADD COLUMN email_attempted_at TEXT');
   }
   if (!names.has('email_error')) {
     db.exec('ALTER TABLE recordings ADD COLUMN email_error TEXT');

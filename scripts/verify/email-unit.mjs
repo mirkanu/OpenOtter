@@ -290,55 +290,89 @@ async function main() {
 
   const ambiguous = await email.sendTranscriptEmail(ambiguousId, "Ambiguous passage.");
   expect("an ambiguous failure does not report success", ambiguous.sent === false);
-  expect("an ambiguous failure is reported as ambiguous", ambiguous.definite === false);
 
   const ambiguousRow = store.getRecordingById(ambiguousId);
   expect("an ambiguous failure is not marked as sent", !ambiguousRow?.email_sent_at);
-  expect("an ambiguous failure keeps the claim", Boolean(ambiguousRow?.email_claimed_at));
   expect(
     "an ambiguous failure records the reason",
     Boolean(readColumn(dbPath, ambiguousId, "email_error")),
     `error=${readColumn(dbPath, ambiguousId, "email_error")}`,
   );
 
-  // A second attempt is refused while the claim is held.
+  // The claim is released even for an ambiguous failure: the send carries an
+  // idempotency key, so a retry returns the first result instead of sending
+  // a second copy.
   let ambiguousCalls = 0;
-  globalThis.fetch = async () => {
+  let ambiguousKey = null;
+  globalThis.fetch = async (input, init) => {
     ambiguousCalls++;
+    ambiguousKey = init?.headers?.["Idempotency-Key"] ?? null;
     return new Response("{}", { status: 200 });
   };
   const ambiguousRetry = await email.sendTranscriptEmail(ambiguousId, "Ambiguous passage.");
-  expect("a second attempt is refused while the claim is held", ambiguousRetry.skipped === true);
-  expect("the refused attempt reaches no provider", ambiguousCalls === 0);
+  expect("a retry after an ambiguous failure is attempted", ambiguousRetry.sent === true);
+  expect("the retry reaches the provider", ambiguousCalls === 1);
+  expect(
+    "the retry carries the same idempotency key as the first attempt",
+    typeof ambiguousKey === "string" && ambiguousKey.includes(ambiguousId),
+    `key=${ambiguousKey}`,
+  );
 
-  // The stale-claim release frees it again — that is the retry path. The
-  // recording must be inside the retry window for the pass to pick it up.
-  const db = (await import("better-sqlite3")).default;
-  const raw = new db(join(dir, "email-unit.db"));
-  raw
-    .prepare("UPDATE recordings SET email_claimed_at = datetime('now', '-2 hours') WHERE id = ?")
-    .run(ambiguousId);
-  raw
-    .prepare("UPDATE recordings SET transcribed_at = datetime('now', '-1 hours') WHERE id = ?")
-    .run(ambiguousId);
-  raw.close();
+  const ambiguousFinal = store.getRecordingById(ambiguousId);
+  expect("the retried transcript is marked as sent", Boolean(ambiguousFinal?.email_sent_at));
+  expect("the retried transcript has no error", !ambiguousFinal?.email_error);
 
+  // ---- The idempotency key and the User-Agent ----
+  // Resend rejects requests without a User-Agent, and the idempotency key
+  // is what makes a retry safe when the previous outcome is unknown.
+  const sentHeaders = [];
   globalThis.fetch = async (input, init) => {
-    ambiguousCalls++;
+    sentHeaders.push(init?.headers ?? {});
     return new Response(JSON.stringify({ id: "stub" }), {
       status: 200,
       headers: { "Content-Type": "application/json" },
     });
   };
-  const retryAfterAmbiguous = await email.retryUnsentTranscripts();
-  expect(
-    "the retry pass releases the stale claim and sends again",
-    retryAfterAmbiguous.sent >= 1 && ambiguousCalls >= 1,
-    `sent=${retryAfterAmbiguous.sent} providerCalls=${ambiguousCalls}`,
+  const keyedId = store.saveRecording(
+    {
+      id: "job-unit-keyed",
+      status: "completed",
+      text: "Keyed passage.",
+      utterances: [{ speaker: "A", text: "Keyed passage.", start: 0, end: 1, confidence: 1 }],
+    },
+    "keyed.m4a",
+    "/tmp/unit-keyed.m4a"
   );
-  const ambiguousFinal = store.getRecordingById(ambiguousId);
-  expect("the retried transcript is marked as sent", Boolean(ambiguousFinal?.email_sent_at));
-  expect("the retried transcript has no error", !ambiguousFinal?.email_error);
+  await email.sendTranscriptEmail(keyedId);
+  const headers = sentHeaders[0];
+  expect(
+    "the send carries a User-Agent",
+    typeof headers["User-Agent"] === "string" && headers["User-Agent"].length > 0,
+    `user-agent=${headers["User-Agent"]}`,
+  );
+  expect(
+    "the send carries an idempotency key",
+    typeof headers["Idempotency-Key"] === "string" &&
+      headers["Idempotency-Key"].includes(keyedId),
+    `idempotency-key=${headers["Idempotency-Key"]}`,
+  );
+
+  // A second attempt at the same transcript must carry the SAME key, which
+  // is what makes the retry a deduplicated one. The recording is reset
+  // first, because a successful send marks it as emailed and the second
+  // attempt would then be skipped rather than sent.
+  const keyedFirst = headers["Idempotency-Key"];
+  const rawDb2 = new Database(join(dir, "email-unit.db"), { fileMustExist: true });
+  rawDb2
+    .prepare("UPDATE recordings SET email_sent_at = NULL, email_claimed_at = NULL WHERE id = ?")
+    .run(keyedId);
+  rawDb2.close();
+  await email.sendTranscriptEmail(keyedId);
+  expect(
+    "a retry of the same transcript carries the same idempotency key",
+    sentHeaders[1]?.["Idempotency-Key"] === keyedFirst,
+    `first=${keyedFirst} second=${sentHeaders[1]?.["Idempotency-Key"]}`,
+  );
 
   // ---- A missing credential is an error, not a throw ----
   secrets.deleteSecret("resend_api_key");
@@ -377,6 +411,9 @@ async function main() {
     "/tmp/unit-recent.m4a"
   );
   store.updateTranscribedAt(recentId, new Date(Date.now() - 2 * 3600 * 1000).toISOString());
+  // The retry pass selects on the ATTEMPT marker, so a transcript the app
+  // has never observed is never retried.
+  email.markEmailAttempted(recentId);
   const oldId = store.saveRecording(
     {
       id: "job-unit-5",
@@ -388,6 +425,13 @@ async function main() {
     "/tmp/unit-old.m4a"
   );
   store.updateTranscribedAt(oldId, new Date(Date.now() - 3 * 86400 * 1000).toISOString());
+  email.markEmailAttempted(oldId);
+  // Backdate the attempt so it falls outside the retry window.
+  const rawDb = new Database(join(dir, "email-unit.db"), { fileMustExist: true });
+  rawDb
+    .prepare("UPDATE recordings SET email_attempted_at = ? WHERE id = ?")
+    .run(new Date(Date.now() - 3 * 86400 * 1000).toISOString(), oldId);
+  rawDb.close();
 
   secrets.setSecret("resend_api_key", "unit-resend-key");
   const retryBodies = [];
@@ -409,6 +453,29 @@ async function main() {
     "the retry pass leaves a transcript older than a day alone",
     !retryBodies.some((b) => String(b.text ?? "").includes("Old passage.")),
     `sent=${retry.sent}`,
+  );
+
+  // ---- A transcript the app never observed is never retried ----
+  // This is the structural exclusion: a recording from before the feature
+  // existed was never observed by it, so it carries no attempt marker and
+  // the retry pass does not touch it — whatever day it falls on.
+  const unobservedId = store.saveRecording(
+    {
+      id: "job-unit-unobserved",
+      status: "completed",
+      text: "Unobserved passage.",
+      utterances: [{ speaker: "A", text: "Unobserved passage.", start: 0, end: 1, confidence: 1 }],
+    },
+    "unobserved.m4a",
+    "/tmp/unit-unobserved.m4a"
+  );
+  store.updateTranscribedAt(unobservedId, new Date().toISOString());
+  const beforeUnobserved = retryBodies.length;
+  await email.retryUnsentTranscripts();
+  expect(
+    "a transcript the app never observed is not retried",
+    retryBodies.length === beforeUnobserved,
+    `sends=${retryBodies.length - beforeUnobserved}`,
   );
 
   rmSync(dir, { recursive: true, force: true });

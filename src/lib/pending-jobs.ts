@@ -127,17 +127,22 @@ export async function reconcilePendingJobs(): Promise<ReconcileResult> {
           row.recorded_at ?? null
         );
         if (result.status === 'completed') {
-          updateTranscribedAt(id, new Date().toISOString());
+          // Reports whether the transcript JUST completed. A job the client
+          // poll already completed is not a new transcript, so it is not
+          // delivered twice.
+          const justCompleted = updateTranscribedAt(id, new Date().toISOString());
 
-          // A job the client never saw completed still gets its transcript
-          // emailed. The send claims the recording, so if the client poll
-          // and this pass both observe the completion, only one email goes
-          // out. A failure is recorded on the recording and does not stop
-          // the reconcile.
-          try {
-            await sendTranscriptEmail(id);
-          } catch (e) {
-            console.warn(`[reconcile] email send failed for ${id}:`, e);
+          if (justCompleted) {
+            // A job the client never saw completed still gets its transcript
+            // emailed. The send claims the recording, so if the client poll
+            // and this pass both observe the completion, only one email goes
+            // out. A failure is recorded on the recording and does not stop
+            // the reconcile.
+            try {
+              await sendTranscriptEmail(id);
+            } catch (e) {
+              console.warn(`[reconcile] email send failed for ${id}:`, e);
+            }
           }
         }
         clearPendingJob(row.job_id);

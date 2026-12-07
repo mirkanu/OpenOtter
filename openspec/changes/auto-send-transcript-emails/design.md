@@ -116,9 +116,11 @@ UPDATE recordings SET email_claimed_at = datetime('now')
 ```
 
 A change count of 1 means this caller owns the send. If the send then fails,
-`email_error` records the reason and the claim is released — but only for a
-**definite** failure. If it succeeds, `email_sent_at` is set and the claim
-column stays as a record of the attempt.
+`email_error` records the reason and the claim is released. If it succeeds,
+`email_sent_at` is set and the claim column stays as a record of the attempt.
+
+The same statement sets the attempt marker (`email_attempted_at`), which is
+what the nightly retry selects on.
 
 **Alternative:** send first, mark afterwards. Rejected — a process death
 between the two would re-send on the next observation, and a duplicate email
@@ -130,43 +132,78 @@ Rejected — the state belongs to the recording, and two extra columns on a tabl
 that already holds the transcript is simpler than a second table with its own
 migration and joins.
 
-### A definite failure releases the claim; an ambiguous one does not
+### The send carries an idempotency key
 
-A failure comes in two kinds, and they need different handling.
+Every attempt to email a transcript carries an `Idempotency-Key` header
+derived from the recording id. Resend remembers a key for 24 hours and
+returns the FIRST result for it rather than sending a second copy.
 
-A **definite** failure is one where the message certainly did not go out: the
-provider rejected it with a 4xx, the credential was missing, the sender
-address was missing. Retrying will fail the same way, so the claim is
-released and the next attempt can try again immediately.
+This is what makes a retry safe even when the previous attempt's outcome is
+unknown — the provider, not the app, is what guarantees there is only one
+copy. It is the answer to the duplicate problem at the layer that can
+actually solve it: an app-side claim cannot know whether a request that
+timed out was delivered, but the provider knows.
 
-An **ambiguous** failure is a timeout or a dropped connection. The provider
-may have accepted the message and the response was lost on the way back.
-Releasing the claim there would let the next attempt send a second copy — the
-one way this design could produce a duplicate. So the claim is **kept**, and
-it is released later by `RELEASE_STALE_CLAIMS_SQL`, which frees claims older
-than an hour. That is the retry: an ambiguous failure is retried by the
-nightly pass, not by the next poll.
+**Alternative:** rely on the app-side claim alone. Rejected — it cannot cover
+the ambiguous case, which is precisely the case where a duplicate is
+possible.
 
-**Alternative:** release the claim on every failure. Rejected — it makes a
-duplicate email possible, and a duplicate is the one outcome the owner would
-notice and dislike. The cost is that an ambiguous failure waits for the
-nightly pass rather than being retried at once, which for a single-user app
-is the better trade.
+The key also expires after 24 hours, which is exactly the retry window: a
+retry within the window is deduplicated, and a retry beyond it does not
+happen.
 
-### The nightly cleanup pass retries recent unsent transcripts
+### Every failure releases the claim
+
+Because the idempotency key makes a retry safe, a failure releases the claim
+whatever kind it is — a provider rejection, a missing credential, a timeout,
+a dropped connection. The next attempt can try again straight away, and if
+the first attempt did reach the provider, the second returns its result
+instead of sending a second copy.
+
+The claim is therefore not the duplicate guard; the idempotency key is. The
+claim is the *concurrency* guard: it stops two callers — the client poll and
+the nightly reconcile — from sending at the same moment.
+
+`RELEASE_STALE_CLAIMS_SQL` still exists for the one case a claim cannot
+release itself: a process that dies between claiming and sending. The claim
+would otherwise block that transcript forever, so a claim older than an hour
+is released.
+
+**Alternative:** hold the claim on an ambiguous failure, as an earlier
+version of this design did. Rejected — it delayed every uncertain retry by up
+to an hour and bought nothing the idempotency key does not already buy.
+
+### The nightly cleanup pass retries only what the system took responsibility for
 
 `/api/cron/cleanup` gains a pass after the existing ones: find recordings with
-`status = 'completed'`, `email_sent_at IS NULL` and `transcribed_at` within the
-last 24 hours, and attempt a send for each. The window is what keeps the pass
-bounded and stops it from mailing the recordings in the database snapshot that
-were transcribed before this feature existed.
+`status = 'completed'`, `email_sent_at IS NULL`, an attempt marker, and an
+attempt within the last 24 hours, and attempt a send for each.
 
-One consequence is deliberate and worth stating plainly: a recording that
-finished within the last day *before* the first deploy is inside the window,
-so it is emailed once by the first nightly pass. The production database held
-one such recording at the time of writing. It is the owner's own transcript
-going to the owner's own address, and the alternative — a special case that
-excludes the oldest rows — would be a rule with no reason behind it.
+The attempt marker (`email_attempted_at`) is what makes this honest. It is set
+the first time the app observes a transcript as completed — whether or not an
+email went out — so it records "the system took responsibility for delivering
+this transcript". A recording that was transcribed before the feature existed
+was never observed by it, carries no marker, and is therefore never emailed,
+whatever day it happens to fall on. The exclusion is structural, not a
+property of the calendar.
+
+An earlier version of this design selected on `transcribed_at` within the last
+day. That was wrong in a way that only showed up later: the window was
+relative to *now*, so whether the backlog stayed out depended on which day
+the snapshot was refreshed — and a recording that had been transcribed within
+the last day before the first deploy was inside the window, and would have
+been mailed by the first nightly pass. The marker removes the question.
+
+**Alternative:** a deploy-relative cutoff — a stored timestamp of when the
+feature went live. Rejected — it needs a migration to write and a reset on
+every deploy, and it still gets the boundary case wrong for a transcript that
+completed an hour before the deploy.
+
+**Alternative:** keep the time window on `transcribed_at` as well. Rejected —
+the window now bounds how long a failed delivery is retried, which is what it
+is for. Measuring it from the attempt rather than the transcript is the more
+useful reading: a transcript that failed to send stays eligible for a day
+after each attempt.
 
 **Alternative:** an in-process retry queue. Rejected — it dies with the pm2
 restart and needs its own persistence. The cron pass already exists, already
@@ -236,12 +273,17 @@ be observed more than once: uploads are content-addressed by sha256, so
 re-uploading the same memo yields the same filepath, and `saveRecording()`
 then returns the EXISTING row rather than inserting a new one. Overwriting
 the timestamp on every observation would make an old recording look freshly
-transcribed — which matters here, because the retry window is measured from
-this column, so a re-stamped old recording would be mailed by the nightly
-pass.
+transcribed.
 
-So `updateTranscribedAt()` only fills a NULL value. The first observation
-stamps it; later ones leave it alone.
+So `updateTranscribedAt()` only fills a NULL value, and reports whether it
+did. That report is also how a caller knows a transcript has JUST become
+available: the three completion paths send the email only when it comes back
+true. Without that, re-opening an old transcript page would email it again —
+the window would be porous from the request path, not only from the cron.
+
+The `error → completed` promotion path in `saveRecording()` deliberately does
+NOT set `transcribed_at`. It leaves that to `updateTranscribedAt()`, so the
+"just completed" signal is consumed in exactly one place.
 
 **Alternative:** have `saveRecording()` report whether it inserted, and let
 the caller decide. Rejected — it changes the shape of a function three
@@ -275,11 +317,10 @@ back by the app.
   The only way to get one is a claim that is written and the process dies
   before the send, which yields a *missed* email, not a duplicate.
 - **[A missed email]** → Recovered by the nightly retry within 24 hours of the
-  transcript. Beyond that window the email is dropped rather than mailed late.
-- **[A transcript from before the feature is mailed by the first nightly
-  pass]** → Only one, only if it finished within the last day before the
-  deploy, and only to the owner's own address. The alternative is a special
-  case in the retry query with no reason behind it.
+  attempt. Beyond that window the email is dropped rather than mailed late.
+- **[A transcript from before the feature is mailed]** → It cannot be. The
+  retry pass selects on the attempt marker, which only the app sets, so the
+  backlog is excluded structurally.
 - **[The transcript email sends the owner's own content to a wrong address]** →
   The address is shown in the settings form next to the field it belongs to,
   and the stored value wins over the environment value, so an accidental

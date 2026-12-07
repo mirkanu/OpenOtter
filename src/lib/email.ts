@@ -20,7 +20,6 @@ import type { RecordingMetadata } from "./types";
 
 const RESEND_ENDPOINT = "https://api.resend.com/emails";
 const SEND_TIMEOUT_MS = 10_000;
-const DEFAULT_APP_URL = "https://otter.gsdlabs.dev";
 
 export const RESEND_KEY_MISSING_MESSAGE =
   "The Resend API key is not set. Add it in Settings → Email.";
@@ -32,10 +31,14 @@ export const SENDER_ADDRESS_MISSING_MESSAGE =
   "No sender address is configured. Set OPENOTTER_RESEND_FROM in the server environment.";
 
 /**
- * A failure the provider definitely rejected — a bad credential, a missing
- * sender, a 4xx. Retrying will fail the same way, and no message went out.
+ * The idempotency key for a recording's email. It is derived from the
+ * recording id, so every attempt to email the same transcript carries the
+ * same key and Resend returns the first result rather than sending a second
+ * copy. Resend remembers a key for 24 hours, which covers the retry window.
  */
-class DefiniteSendError extends Error {}
+function idempotencyKeyFor(recordingId: string): string {
+  return `openotter-transcript-${recordingId}`;
+}
 
 /**
  * Extracts a short, safe summary of a provider error body. The raw body is
@@ -59,12 +62,6 @@ async function summariseProviderError(response: Response): Promise<string> {
 }
 
 /**
- * A failure where the message may or may not have gone out — a timeout, a
- * dropped connection. Retrying could send a second copy.
- */
-class AmbiguousSendError extends Error {}
-
-/**
  * The address a transcript email goes to: the stored value when the owner has
  * set one, otherwise NOTIFICATION_EMAIL from the environment, otherwise
  * nothing — in which case no email is sent at all.
@@ -77,9 +74,18 @@ export function resolveNotificationEmail(): string | null {
   return fromEnv ? fromEnv : null;
 }
 
-function appUrl(): string {
+/**
+ * The public address of the app, for the link back to a recording.
+ *
+ * It comes from the environment, which is the single place the app's own
+ * address is configured. There is no hard-coded fallback: a link built from
+ * a hostname baked into the source would quietly point somewhere else if the
+ * domain ever changed. When the variable is missing, the email carries the
+ * link without a host rather than a wrong one.
+ */
+function appUrl(): string | null {
   const raw = process.env.NEXT_PUBLIC_APP_URL?.trim();
-  return raw ? raw.replace(/\/+$/, "") : DEFAULT_APP_URL;
+  return raw ? raw.replace(/\/+$/, "") : null;
 }
 
 /**
@@ -114,7 +120,10 @@ export function buildTranscriptEmailBody(recording: RecordingMetadata): string {
   }
 
   lines.push("");
-  lines.push(`Open it in OpenOtter: ${appUrl()}/recordings/${recording.id}`);
+  const url = appUrl();
+  if (url) {
+    lines.push(`Open it in OpenOtter: ${url}/recordings/${recording.id}`);
+  }
 
   return lines.join("\n");
 }
@@ -123,50 +132,63 @@ export function buildTranscriptEmailBody(recording: RecordingMetadata): string {
  * Claims the recording for sending. Returns true when this caller won the
  * claim and must send; false when somebody else already owns it or the
  * transcript has already been emailed.
+ *
+ * The attempt marker is set by the same statement. It records that the app
+ * observed this transcript as completed and took responsibility for
+ * delivering it — which is what the nightly retry selects on, and what
+ * separates a transcript this feature was asked to deliver from one that
+ * predates it.
  */
 function claimRecording(recordingId: string): boolean {
   const db = getDatabase();
   const result = db
     .prepare(
-      `UPDATE recordings SET email_claimed_at = ?
-        WHERE id = ?
-          AND email_claimed_at IS NULL
-          AND email_sent_at IS NULL`
+      `UPDATE recordings SET
+         email_claimed_at = ?,
+         email_attempted_at = COALESCE(email_attempted_at, ?)
+       WHERE id = ?
+         AND email_claimed_at IS NULL
+         AND email_sent_at IS NULL`
     )
-    .run(new Date().toISOString(), recordingId);
+    .run(new Date().toISOString(), new Date().toISOString(), recordingId);
   return result.changes === 1;
+}
+
+/**
+ * Records that the app has observed this transcript as completed, without
+ * attempting a send.
+ *
+ * This is what makes the nightly retry's selection honest: a transcript the
+ * app has seen carries the marker, and one that predates the feature does
+ * not. It is called when the app observes a completed transcript but has
+ * nothing to send — no address configured, for instance — so the transcript
+ * is still delivered later if the situation is fixed.
+ */
+export function markEmailAttempted(recordingId: string): void {
+  const db = getDatabase();
+  db.prepare(
+    `UPDATE recordings SET email_attempted_at = COALESCE(email_attempted_at, ?)
+      WHERE id = ?`
+  ).run(new Date().toISOString(), recordingId);
 }
 
 /**
  * Releases the claim so a later attempt can try again, and records why the
  * last attempt failed.
  *
- * Only a DEFINITE failure releases the claim — a rejection from the provider,
- * or a missing credential or sender. Those will fail the same way on the
- * next attempt, so retrying immediately is pointless but harmless.
- *
- * An AMBIGUOUS failure (a timeout, a dropped connection) keeps the claim:
- * the provider may have accepted the message and the response was lost, so
- * releasing immediately would risk a second email. The claim is released
- * later by RELEASE_STALE_CLAIMS_SQL, which is the retry.
+ * The claim is released on EVERY failure, including an ambiguous one (a
+ * timeout, a dropped connection) where the provider may have accepted the
+ * message anyway. That is safe because the send carries an idempotency key
+ * derived from the recording id: a retry returns the first result instead
+ * of sending a second copy. Without that key, an ambiguous failure would
+ * have to hold the claim, and the release would wait for the stale-claim
+ * sweep an hour later.
  */
-function releaseClaim(
-  recordingId: string,
-  error: string,
-  definite: boolean
-): void {
+function releaseClaim(recordingId: string, error: string): void {
   const db = getDatabase();
-  if (definite) {
-    db.prepare(
-      `UPDATE recordings
-          SET email_claimed_at = NULL, email_error = ?
-        WHERE id = ?`
-    ).run(error, recordingId);
-    return;
-  }
   db.prepare(
     `UPDATE recordings
-        SET email_error = ?
+        SET email_claimed_at = NULL, email_error = ?
       WHERE id = ?`
   ).run(error, recordingId);
 }
@@ -187,28 +209,48 @@ export interface SendResult {
   skipped: boolean;
   /** The reason, when the send did not happen or did not succeed. */
   error?: string;
-  /**
-   * True when the failure was definite — the provider rejected the message,
-   * or a credential or the sender address was missing. A definite failure
-   * releases the claim so the send can be attempted again straight away.
-   */
-  definite?: boolean;
 }
 
 /**
- * Transcripts that finished recently and were never emailed. The window
- * bounds the pass: a transcript that predates the feature (or an old
- * failure) is dropped rather than mailed weeks later.
+ * Transcripts the app observed as completed, was asked to email, and never
+ * managed to deliver.
+ *
+ * The `email_attempted_at IS NOT NULL` clause is what keeps the backlog out
+ * of the inbox. A recording that was transcribed before this feature existed
+ * was never observed by it, so it has no attempt marker and is never
+ * selected — the exclusion is structural, not a matter of whether the
+ * recording happens to fall inside the time window.
+ *
+ * The time window is measured from the attempt, not from the transcript, so
+ * it bounds how long a failed delivery is retried rather than which
+ * transcripts qualify.
  */
 export const UNSENT_RETRY_SQL = `
   SELECT id
   FROM recordings
   WHERE status = 'completed'
     AND email_sent_at IS NULL
-    AND transcribed_at IS NOT NULL
-    AND datetime(transcribed_at) >= datetime('now', '-1 day')
-  ORDER BY transcribed_at ASC
+    AND email_attempted_at IS NOT NULL
+    AND datetime(email_attempted_at) >= datetime('now', '-1 day')
+  ORDER BY email_attempted_at ASC
   LIMIT 50
+`;
+
+/**
+ * How many transcripts are waiting to be retried, ignoring the limit above.
+ *
+ * The retry pass is bounded so one bad afternoon cannot turn into an
+ * unbounded mailing. The count is reported so an overflow is visible rather
+ * than silent: when it is larger than the number the pass actually
+ * attempted, some deliveries are waiting for the next run.
+ */
+export const UNSENT_RETRY_COUNT_SQL = `
+  SELECT count(*) AS n
+  FROM recordings
+  WHERE status = 'completed'
+    AND email_sent_at IS NULL
+    AND email_attempted_at IS NOT NULL
+    AND datetime(email_attempted_at) >= datetime('now', '-1 day')
 `;
 
 /**
@@ -232,10 +274,15 @@ export async function retryUnsentTranscripts(): Promise<{
   sent: number;
   failed: number;
   skipped: number;
+  /** How many were eligible, including any beyond the per-run limit. */
+  pending: number;
 }> {
   const db = getDatabase();
   db.prepare(RELEASE_STALE_CLAIMS_SQL).run();
   const rows = db.prepare(UNSENT_RETRY_SQL).all() as Array<{ id: string }>;
+  const pending = (
+    db.prepare(UNSENT_RETRY_COUNT_SQL).get() as { n: number }
+  ).n;
 
   let sent = 0;
   let failed = 0;
@@ -248,7 +295,7 @@ export async function retryUnsentTranscripts(): Promise<{
     else failed++;
   }
 
-  return { sent, failed, skipped };
+  return { sent, failed, skipped, pending };
 }
 
 /**
@@ -274,6 +321,9 @@ export async function sendTranscriptEmail(recordingId: string): Promise<SendResu
 
   const to = resolveNotificationEmail();
   if (!to) {
+    // There is nowhere to send it. The attempt is still recorded, so the
+    // nightly pass delivers this transcript if an address is set later.
+    markEmailAttempted(recordingId);
     return { sent: false, skipped: true, error: "No target email address is set" };
   }
 
@@ -289,14 +339,14 @@ export async function sendTranscriptEmail(recordingId: string): Promise<SendResu
       // the owner forgot to set a key. Say which — telling the owner to
       // re-enter a key that is already stored would change nothing.
       if (hasSecret("resend_api_key")) {
-        throw new DefiniteSendError(RESEND_KEY_UNDECRYPTABLE_MESSAGE);
+        throw new Error(RESEND_KEY_UNDECRYPTABLE_MESSAGE);
       }
-      throw new DefiniteSendError(RESEND_KEY_MISSING_MESSAGE);
+      throw new Error(RESEND_KEY_MISSING_MESSAGE);
     }
 
     const from = process.env.OPENOTTER_RESEND_FROM?.trim();
     if (!from) {
-      throw new DefiniteSendError(SENDER_ADDRESS_MISSING_MESSAGE);
+      throw new Error(SENDER_ADDRESS_MISSING_MESSAGE);
     }
 
     const subject = `OpenOtter transcript: ${recording.filename}`;
@@ -310,14 +360,23 @@ export async function sendTranscriptEmail(recordingId: string): Promise<SendResu
         headers: {
           Authorization: `Bearer ${apiKey}`,
           "Content-Type": "application/json",
+          // Resend rejects requests without a User-Agent.
+          "User-Agent": "OpenOtter",
+          // The idempotency key makes a retry safe even when the previous
+          // attempt's outcome is unknown. Resend remembers a key for 24
+          // hours and returns the FIRST result for it rather than sending
+          // a second copy — so a timeout that actually reached Resend
+          // cannot become a duplicate when the send is tried again.
+          "Idempotency-Key": idempotencyKeyFor(recordingId),
         },
         body: JSON.stringify({ from, to: [to], subject, text }),
         signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
       });
     } catch (e) {
       // A network error or a timeout: the provider may have accepted the
-      // message anyway. This failure is ambiguous, so the claim is kept.
-      throw new AmbiguousSendError(
+      // message anyway. The idempotency key makes a retry safe, so the
+      // claim is released and the send can be attempted again.
+      throw new Error(
         e instanceof Error ? e.message : "The send did not complete"
       );
     }
@@ -332,7 +391,7 @@ export async function sendTranscriptEmail(recordingId: string): Promise<SendResu
     }
 
     if (!response.ok) {
-      throw new DefiniteSendError(
+      throw new Error(
         `Resend rejected the send (HTTP ${response.status})${
           providerMessage ? `: ${providerMessage}` : ""
         }`
@@ -343,8 +402,7 @@ export async function sendTranscriptEmail(recordingId: string): Promise<SendResu
     return { sent: true, skipped: false };
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown error";
-    const definite = error instanceof DefiniteSendError;
-    releaseClaim(recordingId, message, definite);
-    return { sent: false, skipped: false, error: message, definite };
+    releaseClaim(recordingId, message);
+    return { sent: false, skipped: false, error: message };
   }
 }

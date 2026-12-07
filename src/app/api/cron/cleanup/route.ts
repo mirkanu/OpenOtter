@@ -147,11 +147,19 @@ export async function POST(request: NextRequest) {
   // A send that failed (provider down, key missing) leaves the recording
   // un-emailed. This pass retries the ones that finished within the last
   // day; older ones are dropped rather than mailed weeks later.
-  let emailRetry = { sent: 0, failed: 0, skipped: 0 };
+  let emailRetry = { sent: 0, failed: 0, skipped: 0, pending: 0 };
   try {
     emailRetry = await retryUnsentTranscripts();
     if (emailRetry.sent > 0 || emailRetry.failed > 0) {
       console.log(`[cleanup] email retry: ${JSON.stringify(emailRetry)}`);
+    }
+    // `pending` counts every transcript still waiting, including any beyond
+    // the per-run limit — so an overflow shows up rather than passing
+    // unnoticed.
+    if (emailRetry.pending > emailRetry.sent + emailRetry.skipped) {
+      console.warn(
+        `[cleanup] email retry: ${emailRetry.pending - emailRetry.sent - emailRetry.skipped} transcript(s) still waiting — more than one run's worth`
+      );
     }
   } catch (e) {
     console.warn("[cleanup] email retry pass failed:", e);
