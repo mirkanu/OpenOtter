@@ -39,6 +39,13 @@ export function SettingsForm({
   const [notificationEmail, setNotificationEmail] = useState<string>(
     initialNotificationEmail ?? ""
   );
+  // The address that will actually be used. It is a server-rendered prop
+  // initially, and updated when the owner saves a new one — otherwise the
+  // line under the field would keep showing the previous value until the
+  // page is reloaded.
+  const [effectiveEmail, setEffectiveEmail] = useState<string | null>(
+    effectiveNotificationEmail
+  );
   const [savingEmail, setSavingEmail] = useState(false);
 
   async function handleSave() {
@@ -78,10 +85,16 @@ export function SettingsForm({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ notification_email: value }),
       });
-      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      const body = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        notification_email_effective?: string | null;
+      };
       if (!res.ok) {
         throw new Error(body.error ?? `HTTP ${res.status}`);
       }
+      // The stored address now wins over the environment fallback, so the
+      // effective address is the one just saved.
+      setEffectiveEmail(body.notification_email_effective ?? value);
       toast.success("Email address saved");
     } catch (err) {
       toast.error(
@@ -258,8 +271,8 @@ export function SettingsForm({
             onChange={(e) => setNotificationEmail(e.target.value)}
           />
           <p className="text-xs text-muted-foreground">
-            {effectiveNotificationEmail
-              ? `Transcripts are sent to ${effectiveNotificationEmail}.`
+            {effectiveEmail
+              ? `Transcripts are sent to ${effectiveEmail}.`
               : "No address is set, so no transcript emails are sent yet."}
           </p>
           <Button onClick={handleSaveEmail} disabled={savingEmail}>

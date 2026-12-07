@@ -19,6 +19,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import Database from "better-sqlite3";
 
 const repo = resolve(import.meta.dirname, "..", "..");
 const libDir = join(repo, "src", "lib");
@@ -55,6 +56,14 @@ function prepareTempSources() {
     writeFileSync(join(dir, name), rewritten);
   }
   return dir;
+}
+
+/** Reads one column straight from the database. */
+function readColumn(dbPath, id, column) {
+  const db = new Database(dbPath, { fileMustExist: true });
+  const row = db.prepare(`SELECT ${column} AS value FROM recordings WHERE id = ?`).get(id);
+  db.close();
+  return row?.value ?? null;
 }
 
 async function main() {
@@ -126,10 +135,11 @@ async function main() {
     body.includes("https://otter.example.com/recordings/rec-body-1"),
   );
 
-  const empty = email.buildTranscriptEmailBody(
-    { ...recording, utterances: undefined },
-    "The flat transcript text."
-  );
+  const empty = email.buildTranscriptEmailBody({
+    ...recording,
+    utterances: undefined,
+    transcript_text: "The flat transcript text.",
+  });
   expect(
     "a transcript with no passages falls back to the flat text",
     empty.includes("The flat transcript text."),
@@ -183,6 +193,51 @@ async function main() {
   expect("the second call does not send again", sent.length === 1, `sends=${sent.length}`);
   expect("the second call reports that it skipped", second.skipped === true);
 
+  // ---- Two callers racing for the same recording ----
+  // The claim is a conditional UPDATE, so only one of two parallel callers
+  // can win it. This is the case the sequential check above cannot prove.
+  const racedId = store.saveRecording(
+    {
+      id: "job-unit-race",
+      status: "completed",
+      text: "Raced passage.",
+      utterances: [{ speaker: "A", text: "Raced passage.", start: 0, end: 1, confidence: 1 }],
+    },
+    "raced.m4a",
+    "/tmp/unit-raced.m4a"
+  );
+
+  const raceSends = [];
+  globalThis.fetch = async (input, init) => {
+    raceSends.push(JSON.parse(String(init?.body ?? "{}")));
+    // A little latency widens the window in which both callers could try.
+    await new Promise((r) => setTimeout(r, 50));
+    return new Response(JSON.stringify({ id: "stub" }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  const race = await Promise.all([
+    email.sendTranscriptEmail(racedId, "Raced passage."),
+    email.sendTranscriptEmail(racedId, "Raced passage."),
+  ]);
+  expect(
+    "two callers racing for one transcript send exactly one email",
+    raceSends.length === 1,
+    `sends=${raceSends.length}`,
+  );
+  expect(
+    "exactly one of the racing callers reports success",
+    race.filter((r) => r.sent).length === 1,
+    `results=${JSON.stringify(race)}`,
+  );
+  expect(
+    "the other racing caller reports that it skipped",
+    race.filter((r) => r.skipped).length === 1,
+    `results=${JSON.stringify(race)}`,
+  );
+
   // ---- A failed send ----
   globalThis.fetch = async () =>
     new Response(JSON.stringify({ message: "nope" }), {
@@ -207,8 +262,83 @@ async function main() {
 
   const failingRow = store.getRecordingById(failingId);
   expect("a failed send is not marked as sent", !failingRow?.email_sent_at);
-  expect("a failed send records the reason", Boolean(failingRow?.email_error));
-  expect("a failed send releases the claim", !failingRow?.email_claimed_at);
+  expect("a definite failure releases the claim", !failingRow?.email_claimed_at);
+  // email_error is an internal diagnostic and is deliberately NOT part of
+  // RecordingMetadata, so it is read from the column directly.
+  const failingError = readColumn(dbPath, failingId, "email_error");
+  expect("a failed send records the reason", Boolean(failingError), `error=${failingError}`);
+  expect("the recorded reason names the provider status", /422/.test(failingError ?? ""), `error=${failingError}`);
+
+  // ---- An ambiguous failure keeps the claim ----
+  // A timeout or a dropped connection may have reached the provider. The
+  // claim is kept so the send is not attempted again straight away, which
+  // is what would produce a second email.
+  globalThis.fetch = async () => {
+    throw new Error("socket hang up");
+  };
+
+  const ambiguousId = store.saveRecording(
+    {
+      id: "job-unit-ambiguous",
+      status: "completed",
+      text: "Ambiguous passage.",
+      utterances: [{ speaker: "A", text: "Ambiguous passage.", start: 0, end: 1, confidence: 1 }],
+    },
+    "ambiguous.m4a",
+    "/tmp/unit-ambiguous.m4a"
+  );
+
+  const ambiguous = await email.sendTranscriptEmail(ambiguousId, "Ambiguous passage.");
+  expect("an ambiguous failure does not report success", ambiguous.sent === false);
+  expect("an ambiguous failure is reported as ambiguous", ambiguous.definite === false);
+
+  const ambiguousRow = store.getRecordingById(ambiguousId);
+  expect("an ambiguous failure is not marked as sent", !ambiguousRow?.email_sent_at);
+  expect("an ambiguous failure keeps the claim", Boolean(ambiguousRow?.email_claimed_at));
+  expect(
+    "an ambiguous failure records the reason",
+    Boolean(readColumn(dbPath, ambiguousId, "email_error")),
+    `error=${readColumn(dbPath, ambiguousId, "email_error")}`,
+  );
+
+  // A second attempt is refused while the claim is held.
+  let ambiguousCalls = 0;
+  globalThis.fetch = async () => {
+    ambiguousCalls++;
+    return new Response("{}", { status: 200 });
+  };
+  const ambiguousRetry = await email.sendTranscriptEmail(ambiguousId, "Ambiguous passage.");
+  expect("a second attempt is refused while the claim is held", ambiguousRetry.skipped === true);
+  expect("the refused attempt reaches no provider", ambiguousCalls === 0);
+
+  // The stale-claim release frees it again — that is the retry path. The
+  // recording must be inside the retry window for the pass to pick it up.
+  const db = (await import("better-sqlite3")).default;
+  const raw = new db(join(dir, "email-unit.db"));
+  raw
+    .prepare("UPDATE recordings SET email_claimed_at = datetime('now', '-2 hours') WHERE id = ?")
+    .run(ambiguousId);
+  raw
+    .prepare("UPDATE recordings SET transcribed_at = datetime('now', '-1 hours') WHERE id = ?")
+    .run(ambiguousId);
+  raw.close();
+
+  globalThis.fetch = async (input, init) => {
+    ambiguousCalls++;
+    return new Response(JSON.stringify({ id: "stub" }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  const retryAfterAmbiguous = await email.retryUnsentTranscripts();
+  expect(
+    "the retry pass releases the stale claim and sends again",
+    retryAfterAmbiguous.sent >= 1 && ambiguousCalls >= 1,
+    `sent=${retryAfterAmbiguous.sent} providerCalls=${ambiguousCalls}`,
+  );
+  const ambiguousFinal = store.getRecordingById(ambiguousId);
+  expect("the retried transcript is marked as sent", Boolean(ambiguousFinal?.email_sent_at));
+  expect("the retried transcript has no error", !ambiguousFinal?.email_error);
 
   // ---- A missing credential is an error, not a throw ----
   secrets.deleteSecret("resend_api_key");

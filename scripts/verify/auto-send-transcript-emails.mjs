@@ -200,6 +200,76 @@ async function main() {
     `emails=${emailCount() - beforeError}`
   );
 
+  // ---- The POST /api/recordings path also emails a completed transcript ----
+  const beforePost = emailCount();
+  const post = await fetch(`${BASE_URL}/api/recordings`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transcript: {
+        id: "job-post-1",
+        status: "completed",
+        text: "Posted transcript text.",
+        utterances: [
+          { speaker: "A", text: "Posted passage.", start: 0, end: 1, confidence: 1 },
+        ],
+      },
+      filename: "posted.m4a",
+      filepath: "/tmp/openotter-verify/posted.m4a",
+    }),
+  });
+  expect("POST /api/recordings succeeds", post.status === 201, `status=${post.status}`);
+  expect(
+    "POST /api/recordings sends an email for a completed transcript",
+    emailCount() - beforePost === 1,
+    `emails=${emailCount() - beforePost}`
+  );
+  const postedBody = readEmails()[emailCount() - 1];
+  expect(
+    "the posted transcript's email carries its passage",
+    String(postedBody.text ?? "").includes("Posted passage."),
+  );
+
+  // ---- An errored POST sends no email ----
+  const beforePostError = emailCount();
+  await fetch(`${BASE_URL}/api/recordings`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      transcript: { id: "job-post-2", status: "error", error: "boom" },
+      filename: "posted-error.m4a",
+      filepath: "/tmp/openotter-verify/posted-error.m4a",
+    }),
+  });
+  expect(
+    "POST /api/recordings sends no email for a failed transcript",
+    emailCount() === beforePostError,
+    `emails=${emailCount() - beforePostError}`
+  );
+
+  // ---- Re-observing a recording does not re-stamp its timestamp ----
+  // Uploads are content-addressed, so re-uploading the same memo returns the
+  // EXISTING row. If its timestamp were overwritten, an old recording would
+  // look freshly transcribed and the nightly pass would mail it.
+  const oldRow = db
+    .prepare(
+      `SELECT id, transcribed_at FROM recordings WHERE id = ?`
+    )
+    .get(recordingId);
+  expect("the recording carries a timestamp", Boolean(oldRow?.transcribed_at));
+
+  await fetch(
+    `${BASE_URL}/api/transcribe/job-abc123?filename=voice-memo.m4a&filepath=/tmp/openotter-verify/voice-memo.m4a`
+  );
+  const afterReobserve = db
+    .prepare(`SELECT transcribed_at FROM recordings WHERE id = ?`)
+    .get(recordingId);
+  expect(
+    "re-observing a recording leaves its timestamp alone",
+    afterReobserve?.transcribed_at === oldRow?.transcribed_at,
+    `before=${oldRow?.transcribed_at} after=${afterReobserve?.transcribed_at}`,
+  );
+
   // ---- Both completion paths, one email ----
   // The reconcile pass recovers the same job the poll already completed.
   db.prepare(

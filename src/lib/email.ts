@@ -1,6 +1,6 @@
 import { getDatabase } from "./database";
 import { getRecordingById } from "./recording-store";
-import { getSecret } from "./secrets";
+import { getSecret, hasSecret } from "./secrets";
 import { getNotificationEmail } from "./settings";
 import type { RecordingMetadata } from "./types";
 
@@ -25,8 +25,44 @@ const DEFAULT_APP_URL = "https://otter.gsdlabs.dev";
 export const RESEND_KEY_MISSING_MESSAGE =
   "The Resend API key is not set. Add it in Settings → Email.";
 
+export const RESEND_KEY_UNDECRYPTABLE_MESSAGE =
+  "The stored Resend API key cannot be decrypted — the server's OPENOTTER_SETTINGS_KEY does not match the database. Restore the correct master key.";
+
 export const SENDER_ADDRESS_MISSING_MESSAGE =
   "No sender address is configured. Set OPENOTTER_RESEND_FROM in the server environment.";
+
+/**
+ * A failure the provider definitely rejected — a bad credential, a missing
+ * sender, a 4xx. Retrying will fail the same way, and no message went out.
+ */
+class DefiniteSendError extends Error {}
+
+/**
+ * Extracts a short, safe summary of a provider error body. The raw body is
+ * not stored: it can echo the recipient address back, and the summary ends
+ * up in the database and in the app's own readings of it.
+ */
+async function summariseProviderError(response: Response): Promise<string> {
+  const raw = await response.text().catch(() => "");
+  if (!raw) return "";
+
+  try {
+    const parsed = JSON.parse(raw) as { message?: unknown; name?: unknown };
+    const message = typeof parsed.message === "string" ? parsed.message : "";
+    const name = typeof parsed.name === "string" ? parsed.name : "";
+    const summary = [name, message].filter(Boolean).join(": ");
+    return summary.slice(0, 200);
+  } catch {
+    // Not JSON — a bare string. Keep only a short prefix.
+    return raw.slice(0, 120);
+  }
+}
+
+/**
+ * A failure where the message may or may not have gone out — a timeout, a
+ * dropped connection. Retrying could send a second copy.
+ */
+class AmbiguousSendError extends Error {}
 
 /**
  * The address a transcript email goes to: the stored value when the owner has
@@ -50,14 +86,12 @@ function appUrl(): string {
  * The plain-text body: a header line, every passage labelled with its
  * speaker, and a link back to the recording.
  *
- * `transcriptText` is the flat transcript from AssemblyAI. The recordings
- * table stores the utterances rather than the flat text, so this is what the
- * body falls back to for a transcript that carries no speaker passages.
+ * The body is built entirely from the stored recording, so the first send
+ * and a nightly retry produce the same email. `transcript_text` is the flat
+ * AssemblyAI text, which is what a transcript with no speaker passages falls
+ * back to.
  */
-export function buildTranscriptEmailBody(
-  recording: RecordingMetadata,
-  transcriptText?: string
-): string {
+export function buildTranscriptEmailBody(recording: RecordingMetadata): string {
   const lines: string[] = [];
 
   const recordedAt = recording.recorded_at ?? recording.created_at;
@@ -73,8 +107,8 @@ export function buildTranscriptEmailBody(
       const label = names[utterance.speaker] ?? utterance.speaker;
       lines.push(`${label}: ${utterance.text}`);
     }
-  } else if (transcriptText) {
-    lines.push(transcriptText);
+  } else if (recording.transcript_text) {
+    lines.push(recording.transcript_text);
   } else {
     lines.push("(No speaker passages were recorded for this transcript.)");
   }
@@ -94,20 +128,45 @@ function claimRecording(recordingId: string): boolean {
   const db = getDatabase();
   const result = db
     .prepare(
-      `UPDATE recordings SET email_claimed_at = datetime('now')
+      `UPDATE recordings SET email_claimed_at = ?
         WHERE id = ?
           AND email_claimed_at IS NULL
           AND email_sent_at IS NULL`
     )
-    .run(recordingId);
+    .run(new Date().toISOString(), recordingId);
   return result.changes === 1;
 }
 
-function releaseClaim(recordingId: string, error: string): void {
+/**
+ * Releases the claim so a later attempt can try again, and records why the
+ * last attempt failed.
+ *
+ * Only a DEFINITE failure releases the claim — a rejection from the provider,
+ * or a missing credential or sender. Those will fail the same way on the
+ * next attempt, so retrying immediately is pointless but harmless.
+ *
+ * An AMBIGUOUS failure (a timeout, a dropped connection) keeps the claim:
+ * the provider may have accepted the message and the response was lost, so
+ * releasing immediately would risk a second email. The claim is released
+ * later by RELEASE_STALE_CLAIMS_SQL, which is the retry.
+ */
+function releaseClaim(
+  recordingId: string,
+  error: string,
+  definite: boolean
+): void {
   const db = getDatabase();
+  if (definite) {
+    db.prepare(
+      `UPDATE recordings
+          SET email_claimed_at = NULL, email_error = ?
+        WHERE id = ?`
+    ).run(error, recordingId);
+    return;
+  }
   db.prepare(
     `UPDATE recordings
-        SET email_claimed_at = NULL, email_error = ?
+        SET email_error = ?
       WHERE id = ?`
   ).run(error, recordingId);
 }
@@ -116,9 +175,9 @@ function markSent(recordingId: string): void {
   const db = getDatabase();
   db.prepare(
     `UPDATE recordings
-        SET email_sent_at = datetime('now'), email_error = NULL
+        SET email_sent_at = ?, email_error = NULL
       WHERE id = ?`
-  ).run(recordingId);
+  ).run(new Date().toISOString(), recordingId);
 }
 
 export interface SendResult {
@@ -128,6 +187,12 @@ export interface SendResult {
   skipped: boolean;
   /** The reason, when the send did not happen or did not succeed. */
   error?: string;
+  /**
+   * True when the failure was definite — the provider rejected the message,
+   * or a credential or the sender address was missing. A definite failure
+   * releases the claim so the send can be attempted again straight away.
+   */
+  definite?: boolean;
 }
 
 /**
@@ -156,7 +221,7 @@ export const RELEASE_STALE_CLAIMS_SQL = `
   SET email_claimed_at = NULL
   WHERE email_sent_at IS NULL
     AND email_claimed_at IS NOT NULL
-    AND email_claimed_at < datetime('now', '-1 hour')
+    AND datetime(email_claimed_at) < datetime('now', '-1 hour')
 `;
 
 /**
@@ -194,10 +259,7 @@ export async function retryUnsentTranscripts(): Promise<{
  * failure releases the claim, records the reason, and never throws: the
  * transcript stands either way.
  */
-export async function sendTranscriptEmail(
-  recordingId: string,
-  transcriptText?: string
-): Promise<SendResult> {
+export async function sendTranscriptEmail(recordingId: string): Promise<SendResult> {
   const recording = getRecordingById(recordingId);
   if (!recording) {
     return { sent: false, skipped: true, error: "Recording not found" };
@@ -223,31 +285,57 @@ export async function sendTranscriptEmail(
   try {
     const apiKey = getSecret("resend_api_key");
     if (!apiKey) {
-      throw new Error(RESEND_KEY_MISSING_MESSAGE);
+      // A row that will not decrypt means the master key is wrong, not that
+      // the owner forgot to set a key. Say which — telling the owner to
+      // re-enter a key that is already stored would change nothing.
+      if (hasSecret("resend_api_key")) {
+        throw new DefiniteSendError(RESEND_KEY_UNDECRYPTABLE_MESSAGE);
+      }
+      throw new DefiniteSendError(RESEND_KEY_MISSING_MESSAGE);
     }
 
     const from = process.env.OPENOTTER_RESEND_FROM?.trim();
     if (!from) {
-      throw new Error(SENDER_ADDRESS_MISSING_MESSAGE);
+      throw new DefiniteSendError(SENDER_ADDRESS_MISSING_MESSAGE);
     }
 
     const subject = `OpenOtter transcript: ${recording.filename}`;
-    const text = buildTranscriptEmailBody(recording, transcriptText);
+    const text = buildTranscriptEmailBody(recording);
 
-    const response = await fetch(RESEND_ENDPOINT, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ from, to: [to], subject, text }),
-      signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
-    });
+    let response: Response;
+    let providerMessage = "";
+    try {
+      response = await fetch(RESEND_ENDPOINT, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ from, to: [to], subject, text }),
+        signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
+      });
+    } catch (e) {
+      // A network error or a timeout: the provider may have accepted the
+      // message anyway. This failure is ambiguous, so the claim is kept.
+      throw new AmbiguousSendError(
+        e instanceof Error ? e.message : "The send did not complete"
+      );
+    }
 
     if (!response.ok) {
-      const body = await response.text().catch(() => "");
-      throw new Error(
-        `Resend rejected the send (HTTP ${response.status})${body ? `: ${body.slice(0, 200)}` : ""}`
+      // The provider's body is summarised rather than stored verbatim: it
+      // can echo the addresses back, and this string is written to the
+      // database and read by the app. The status code carries the meaning
+      // (401 = bad key, 422 = rejected content); the message is a short
+      // extra.
+      providerMessage = await summariseProviderError(response);
+    }
+
+    if (!response.ok) {
+      throw new DefiniteSendError(
+        `Resend rejected the send (HTTP ${response.status})${
+          providerMessage ? `: ${providerMessage}` : ""
+        }`
       );
     }
 
@@ -255,7 +343,8 @@ export async function sendTranscriptEmail(
     return { sent: true, skipped: false };
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown error";
-    releaseClaim(recordingId, message);
-    return { sent: false, skipped: false, error: message };
+    const definite = error instanceof DefiniteSendError;
+    releaseClaim(recordingId, message, definite);
+    return { sent: false, skipped: false, error: message, definite };
   }
 }

@@ -4,12 +4,36 @@
  * saves, an invalid address is refused, and the credential input clears
  * itself after a save.
  *
- * Uses the Playwright already installed on this box. Run with:
+ * Playwright is not a dependency of this project — it is not needed to run
+ * the app, only to check its UI. The path to an installed copy is taken from
+ * PLAYWRIGHT_PATH, then from the usual places, and the check SKIPS (rather
+ * than failing) when there is none.
+ *
+ * Run with:
  *   node scripts/verify/settings-ui-check.mjs http://127.0.0.1:3131
  */
-import { chromium } from "/home/gsd/infra/node_modules/playwright/index.mjs";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const BASE = process.argv[2] ?? "http://127.0.0.1:3131";
+
+const CANDIDATE_PLAYWRIGHT_PATHS = [
+  process.env.PLAYWRIGHT_PATH,
+  resolve(import.meta.dirname, "..", "..", "node_modules", "playwright", "index.mjs"),
+  "/home/gsd/infra/node_modules/playwright/index.mjs",
+].filter(Boolean);
+
+const playwrightPath = CANDIDATE_PLAYWRIGHT_PATHS.find((p) => existsSync(p));
+
+if (!playwrightPath) {
+  console.log("  SKIP  no Playwright installation found — set PLAYWRIGHT_PATH to run the browser checks");
+  console.log("");
+  console.log("settings-ui-check: skipped");
+  process.exit(0);
+}
+
+const { chromium } = await import(pathToFileURL(playwrightPath).href);
 
 const failures = [];
 let passed = 0;

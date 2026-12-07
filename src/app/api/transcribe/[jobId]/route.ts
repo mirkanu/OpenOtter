@@ -57,7 +57,7 @@ export async function GET(
           // recorded on the recording and must never fail the poll: the
           // transcript is already saved.
           try {
-            await sendTranscriptEmail(recordingId, result.text);
+            await sendTranscriptEmail(recordingId);
           } catch (e) {
             console.warn(
               `[email] failed to send transcript email for ${recordingId}:`,

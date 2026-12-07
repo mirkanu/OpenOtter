@@ -62,7 +62,7 @@ export async function POST(request: NextRequest) {
       // route falls inside the nightly retry window like the others.
       updateTranscribedAt(recordingId, new Date().toISOString());
       try {
-        await sendTranscriptEmail(recordingId, transcript.text);
+        await sendTranscriptEmail(recordingId);
       } catch (e) {
         console.warn(
           `[email] failed to send transcript email for ${recordingId}:`,

@@ -38,13 +38,13 @@ export function saveRecording(
     INSERT OR IGNORE INTO recordings (
       id, filename, filepath, status,
       audio_duration, confidence, speaker_count, utterances_json,
-      file_created_at, recorded_at,
+      file_created_at, recorded_at, transcript_text,
       created_at, updated_at,
       delete_after
     ) VALUES (
       ?, ?, ?, ?,
       ?, ?, ?, ?,
-      ?, ?,
+      ?, ?, ?,
       datetime('now'), datetime('now'),
       datetime('now', '+' || COALESCE((SELECT value FROM settings WHERE key='default_retention_days'), '7') || ' days')
     )
@@ -60,7 +60,8 @@ export function saveRecording(
     speakerCount,
     utterancesJson,
     fileCreatedAt ?? null,
-    recordedAt ?? null
+    recordedAt ?? null,
+    transcript.text ?? null
   );
 
   // Row was inserted — it is new, we own the id.
@@ -104,6 +105,7 @@ export function saveRecording(
          filename = ?, status = ?, updated_at = datetime('now'),
          audio_duration = ?, confidence = ?, speaker_count = ?,
          utterances_json = ?, file_created_at = ?, recorded_at = ?,
+         transcript_text = ?,
          transcribed_at = datetime('now'),
          delete_after = datetime('now', '+' || COALESCE((SELECT value FROM settings WHERE key='default_retention_days'), '7') || ' days')
        WHERE id = ?`
@@ -116,6 +118,7 @@ export function saveRecording(
       utterancesJson,
       fileCreatedAt ?? null,
       recordedAt ?? null,
+      transcript.text ?? null,
       existing.id
     );
   }
@@ -125,10 +128,24 @@ export function saveRecording(
   return existing.id;
 }
 
+/**
+ * Stamps the moment a transcript was obtained.
+ *
+ * Only fills a NULL value. `transcribed_at` records WHEN THE TRANSCRIPT WAS
+ * OBTAINED, and a recording can be observed more than once: uploads are
+ * content-addressed by sha256, so re-uploading the same memo yields the same
+ * filepath, and `saveRecording` then returns the EXISTING row rather than
+ * inserting a new one. Overwriting the timestamp on every observation would
+ * make an old recording look freshly transcribed — which matters now that
+ * the transcript-email retry window is measured from this column, since a
+ * re-stamped old recording would be mailed by the nightly pass.
+ */
 export function updateTranscribedAt(id: string, transcribedAt: string): void {
   const db = getDatabase();
-  db.prepare(`UPDATE recordings SET transcribed_at = ?, updated_at = datetime('now') WHERE id = ?`)
-    .run(transcribedAt, id);
+  db.prepare(
+    `UPDATE recordings SET transcribed_at = ?, updated_at = datetime('now')
+      WHERE id = ? AND transcribed_at IS NULL`
+  ).run(transcribedAt, id);
 }
 
 export function getAllRecordings(): RecordingMetadata[] {
@@ -137,9 +154,9 @@ export function getAllRecordings(): RecordingMetadata[] {
   const rows = db.prepare(`
     SELECT id, filename, filepath, status, audio_duration, confidence, speaker_count,
            utterances_json, created_at, updated_at, file_created_at, recorded_at, transcribed_at,
-           speaker_names_json,
+           speaker_names_json, transcript_text,
            pinned, pinned_until, delete_after, kept_at, audio_expired,
-           email_sent_at, email_claimed_at, email_error
+           email_sent_at, email_claimed_at
     FROM recordings
     ORDER BY created_at DESC
   `).all() as any[];
@@ -159,6 +176,7 @@ export function getAllRecordings(): RecordingMetadata[] {
     recorded_at: row.recorded_at as string | undefined,
     transcribed_at: row.transcribed_at as string | undefined,
     speaker_names: row.speaker_names_json ? JSON.parse(row.speaker_names_json as string) : undefined,
+    transcript_text: row.transcript_text as string | undefined,
     pinned: row.pinned as number | undefined,
     pinned_until: row.pinned_until as string | null | undefined,
     delete_after: row.delete_after as string | null | undefined,
@@ -166,7 +184,6 @@ export function getAllRecordings(): RecordingMetadata[] {
     audio_expired: row.audio_expired as number | undefined,
     email_sent_at: row.email_sent_at as string | null | undefined,
     email_claimed_at: row.email_claimed_at as string | null | undefined,
-    email_error: row.email_error as string | null | undefined,
   }));
 }
 
@@ -176,9 +193,9 @@ export function getRecordingById(id: string): RecordingMetadata | null {
   const row = db.prepare(`
     SELECT id, filename, filepath, status, audio_duration, confidence, speaker_count,
            utterances_json, created_at, updated_at, file_created_at, recorded_at, transcribed_at,
-           speaker_names_json,
+           speaker_names_json, transcript_text,
            pinned, pinned_until, delete_after, kept_at, audio_expired,
-           email_sent_at, email_claimed_at, email_error
+           email_sent_at, email_claimed_at
     FROM recordings
     WHERE id = ?
   `).get(id) as any;
@@ -200,6 +217,7 @@ export function getRecordingById(id: string): RecordingMetadata | null {
     recorded_at: row.recorded_at as string | undefined,
     transcribed_at: row.transcribed_at as string | undefined,
     speaker_names: row.speaker_names_json ? JSON.parse(row.speaker_names_json as string) : undefined,
+    transcript_text: row.transcript_text as string | undefined,
     pinned: row.pinned as number | undefined,
     pinned_until: row.pinned_until as string | null | undefined,
     delete_after: row.delete_after as string | null | undefined,
@@ -207,7 +225,6 @@ export function getRecordingById(id: string): RecordingMetadata | null {
     audio_expired: row.audio_expired as number | undefined,
     email_sent_at: row.email_sent_at as string | null | undefined,
     email_claimed_at: row.email_claimed_at as string | null | undefined,
-    email_error: row.email_error as string | null | undefined,
   };
 }
 

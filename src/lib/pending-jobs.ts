@@ -135,7 +135,7 @@ export async function reconcilePendingJobs(): Promise<ReconcileResult> {
           // out. A failure is recorded on the recording and does not stop
           // the reconcile.
           try {
-            await sendTranscriptEmail(id, result.text);
+            await sendTranscriptEmail(id);
           } catch (e) {
             console.warn(`[reconcile] email send failed for ${id}:`, e);
           }

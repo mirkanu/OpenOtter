@@ -55,6 +55,16 @@ function runMigrations(db: Database.Database): void {
     db.exec('ALTER TABLE recordings ADD COLUMN speaker_names_json TEXT');
   }
 
+  // --- Transcript text (added by auto-send-transcript-emails) ---
+  // The flat AssemblyAI transcript text, stored alongside utterances_json.
+  // A transcript with no speaker passages has no utterances to build an
+  // email body from, so the flat text is what the email falls back to — and
+  // the nightly retry reads the body from the row, so it has to be stored
+  // rather than passed in.
+  if (!names.has('transcript_text')) {
+    db.exec('ALTER TABLE recordings ADD COLUMN transcript_text TEXT');
+  }
+
   // --- Transcript email delivery (added by auto-send-transcript-emails) ---
   // email_sent_at: set when the transcript email went out. Its presence is
   // the "already emailed" marker, so no transcript is ever mailed twice.

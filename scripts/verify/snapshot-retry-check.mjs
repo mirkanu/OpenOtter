@@ -14,13 +14,23 @@
  *
  * Usage: node scripts/verify/snapshot-retry-check.mjs <snapshot.db>
  */
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import Database from "better-sqlite3";
 
 const repo = resolve(import.meta.dirname, "..", "..");
 const snapshot = process.argv[2] ?? join(repo, "openotter.db");
+
+// The snapshot is gitignored, so a clean checkout has none. That is not a
+// failure — the check needs a database with pre-existing recordings, and
+// without one there is nothing to prove.
+if (!existsSync(snapshot)) {
+  console.log(`  SKIP  no database snapshot at ${snapshot} — nothing to check`);
+  console.log("");
+  console.log("snapshot-retry-check: skipped");
+  process.exit(0);
+}
 
 const failures = [];
 let passed = 0;
