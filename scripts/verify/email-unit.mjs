@@ -73,7 +73,9 @@ async function main() {
   process.env.UPLOAD_DIR = dir;
   process.env.OPENOTTER_SETTINGS_KEY = Buffer.alloc(32, 5).toString("base64");
   process.env.OPENOTTER_RESEND_FROM = "OpenOtter <noreply@example.com>";
-  process.env.NEXT_PUBLIC_APP_URL = "https://otter.example.com";
+  // A plain server variable: a NEXT_PUBLIC_ one is frozen into the bundle at
+  // build time, on whichever box ran the build.
+  process.env.OPENOTTER_APP_URL = "https://otter.example.com";
 
   const email = await import(pathToFileURL(join(dir, "email.ts")).href);
   const settings = await import(pathToFileURL(join(dir, "settings.ts")).href);

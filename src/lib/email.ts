@@ -82,9 +82,24 @@ export function resolveNotificationEmail(): string | null {
  * a hostname baked into the source would quietly point somewhere else if the
  * domain ever changed. When the variable is missing, the email carries the
  * link without a host rather than a wrong one.
+ *
+ * The variable is `OPENOTTER_APP_URL`, and it is deliberately NOT a
+ * `NEXT_PUBLIC_` one. Next.js replaces `process.env.NEXT_PUBLIC_X` with a
+ * literal at BUILD time, so a value read that way belongs to the machine the
+ * build ran on — not the machine that serves the app. The app is built on one
+ * box and run on another, and a build-time value silently put the development
+ * address in every production email. A plain server variable is read at RUN
+ * time, from the environment of the process that sends the email.
+ *
+ * The `NEXT_PUBLIC_APP_URL` fallback is read by bracket access, which Next
+ * does not rewrite, so it stays a runtime lookup too. It is there because
+ * the variable is already set in the production environment; the server
+ * variable is the one to configure.
  */
 function appUrl(): string | null {
-  const raw = process.env.NEXT_PUBLIC_APP_URL?.trim();
+  const raw =
+    process.env.OPENOTTER_APP_URL?.trim() ||
+    process.env["NEXT_PUBLIC_APP_URL"]?.trim();
   return raw ? raw.replace(/\/+$/, "") : null;
 }
 

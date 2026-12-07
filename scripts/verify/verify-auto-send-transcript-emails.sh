@@ -74,6 +74,23 @@ else
   fail "both completion paths call the send"
 fi
 
+# The app URL in an email must be read at RUN time. Next.js freezes
+# `process.env.NEXT_PUBLIC_X` into the bundle at BUILD time, so reading the
+# app URL that way puts the BUILD box's address into every email the
+# production box sends. The server variable is checked for, and the
+# build-time-frozen form is checked against.
+if grep -q "OPENOTTER_APP_URL" src/lib/email.ts; then
+  pass "the email link reads the app URL from a run-time variable"
+else
+  fail "the email link reads the app URL from a run-time variable"
+fi
+
+if grep -qE "process\.env\.NEXT_PUBLIC_APP_URL" src/lib/email.ts; then
+  fail "the email link does not read a build-time-frozen app URL"
+else
+  pass "the email link does not read a build-time-frozen app URL"
+fi
+
 if grep -n "OPENOTTER_RESEND_API_KEY" ecosystem.config.js >/dev/null 2>&1; then
   fail "the production process definition does not carry a Resend credential"
 else
@@ -92,7 +109,7 @@ DATABASE_PATH="$DB" \
 OPENOTTER_SETTINGS_KEY="$KEY" \
 UPLOAD_DIR="$WORK/uploads" \
 CRON_SECRET="verify-cron-secret" \
-NEXT_PUBLIC_APP_URL="http://127.0.0.1:$PORT" \
+OPENOTTER_APP_URL="http://127.0.0.1:$PORT" \
 OPENOTTER_RESEND_FROM="OpenOtter <noreply@example.com>" \
 OPENOTTER_STUB_LOG="$LOG" \
 NODE_OPTIONS="--import $PWD/scripts/verify/fetch-stub.mjs" \

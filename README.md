@@ -126,12 +126,13 @@ with its speaker (your own speaker names are used when you have renamed them),
 plus a link back to the recording in the app. A failed transcription sends
 nothing.
 
-Two environment values feed the feature:
+Three environment values feed the feature:
 
 | Variable | What it does |
 |----------|--------------|
 | `OPENOTTER_RESEND_FROM` | The sender address, e.g. `OpenOtter <noreply@yourdomain.com>`. The domain must be verified in Resend. Not configurable in the app. |
 | `NOTIFICATION_EMAIL` | The fallback recipient, used when no target address is set in the app. A target address set in the app always wins. |
+| `OPENOTTER_APP_URL` | The public address of the app, used for the link back to the recording. It is a plain server variable on purpose — a `NEXT_PUBLIC_` value is frozen into the bundle at build time, which would put the build machine's address into every email. |
 
 A transcript is emailed exactly once, even when both the browser poll and the
 nightly reconcile pass see the same completion. If a send fails, the reason is

@@ -25,7 +25,9 @@ See `proposal.md` — Why. The current state that shapes this design:
 - The sender address is already fixed in the environment:
   `OPENOTTER_RESEND_FROM=OpenOtter <noreply@mail.gsdlabs.dev>` in
   `ecosystem.config.js`, and `NOTIFICATION_EMAIL` holds the current target
-  address. `NEXT_PUBLIC_APP_URL` holds the public app URL.
+  address. `OPENOTTER_APP_URL` holds the public app URL — a plain server
+  variable, because Next.js freezes a `NEXT_PUBLIC_` value into the bundle at
+  build time, and the build runs on a different box from the app.
 - No email is sent anywhere in `src/` today, and the `resend` npm package is
   not a dependency.
 - The app is single-user, single-process (pm2), and `better-sqlite3` calls are
@@ -236,7 +238,7 @@ The body is assembled from `utterances_json`, one passage per line, each
 prefixed with the speaker label — the custom name from `speaker_names_json`
 when the owner has set one, otherwise the raw AssemblyAI label. A header line
 carries the filename and the recording date, and a trailing line carries the
-link `${NEXT_PUBLIC_APP_URL}/recordings/<id>`. When the transcript has no
+link `${OPENOTTER_APP_URL}/recordings/<id>`. When the transcript has no
 utterances, the flat transcript text is used instead.
 
 The flat text is **stored** on the recording, in a new `transcript_text`

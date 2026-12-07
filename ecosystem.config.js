@@ -36,6 +36,10 @@ module.exports = {
         UPLOAD_DIR: '/home/services/OpenOtter/uploads',
         DATABASE_PATH: '/home/services/OpenOtter/openotter.db',
         NEXT_PUBLIC_APP_URL: 'https://otter.gsdlabs.dev',
+        // The address links in emails point at. Read at RUN time, so it is a
+        // plain server variable — a NEXT_PUBLIC_ value is frozen into the
+        // bundle at build time, on whichever box ran the build.
+        OPENOTTER_APP_URL: 'https://otter.gsdlabs.dev',
         NOTIFICATION_EMAIL: 'manuelkuhs@gmail.com',
         OPENOTTER_RESEND_FROM: 'OpenOtter <noreply@mail.gsdlabs.dev>',
       },
