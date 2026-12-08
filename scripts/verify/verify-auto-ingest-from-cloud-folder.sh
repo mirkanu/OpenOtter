@@ -43,7 +43,9 @@ pkill -f "bin/next dev -H 127.0.0.1 -p $PORT" 2>/dev/null
 sleep 1
 
 rm -rf "$WORK"
-mkdir -p "$WORK/uploads" "$WORK/inbox" "$DRIVE_DIR"
+# The inbox is deliberately NOT created here: the app creates it, and the
+# verifier proves that it does.
+mkdir -p "$WORK/uploads" "$DRIVE_DIR"
 : >"$LOG"
 : >"$RCLONE_LOG"
 
