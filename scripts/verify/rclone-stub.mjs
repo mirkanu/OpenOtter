@@ -53,6 +53,14 @@ if (!DRIVE_DIR || !existsSync(DRIVE_DIR)) {
 if (existsSync(join(DRIVE_DIR, ".fail-auth"))) failAuth();
 
 if (command === "lsjson") {
+  // A slow listing, so the verifier can watch the ingest lock's heartbeat
+  // while a run is in progress. Set with STUB_RCLONE_SLEEP_MS; zero in
+  // normal use.
+  const sleepMs = Number(process.env.STUB_RCLONE_SLEEP_MS ?? 0);
+  if (sleepMs > 0) {
+    await new Promise((resolve) => setTimeout(resolve, sleepMs));
+  }
+
   const items = [];
   for (const name of readdirSync(DRIVE_DIR).sort()) {
     if (name.startsWith(".")) continue;

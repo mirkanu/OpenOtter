@@ -14,7 +14,16 @@
  * Required env: BASE_URL, DATABASE_PATH, OPENOTTER_STUB_LOG.
  */
 
-import { readFileSync, existsSync, readdirSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  mkdirSync,
+  writeFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+} from "node:fs";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 
@@ -148,6 +157,50 @@ async function main() {
   expect(
     "the lock is released when the run is done",
     !existsSync(lockPath),
+  );
+
+  // ---- A lock that is still alive is not taken over ----
+  // The lock's age is measured by its heartbeat, not by how long the run
+  // has been going: a run fetching several large recordings can hold the
+  // lock for longer than an hour, and taking it from a run that is still
+  // working is the overlap the lock exists to prevent.
+  //
+  // So the heartbeat is watched DURING a run: the stub's first listing
+  // sleeps, which keeps the run — and the lock — alive long enough to
+  // read the timestamp twice.
+  const heartbeatLock = join(INBOX, ".ingest.lock");
+
+  // Start a run without waiting for it: it is slow on purpose.
+  const slowRun = fetch(`${BASE_URL}/api/cron/ingest`, {
+    method: "POST",
+    headers: { "x-cron-secret": CRON_SECRET },
+  });
+
+  // Wait for the lock to appear.
+  let waited = 0;
+  while (!existsSync(heartbeatLock) && waited < 5000) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    waited += 100;
+  }
+  expect(
+    "the lock exists while a run is in progress",
+    existsSync(heartbeatLock),
+    heartbeatLock,
+  );
+
+  const before = statSync(heartbeatLock).mtimeMs;
+  await new Promise((resolve) => setTimeout(resolve, 2500));
+  const after = statSync(heartbeatLock).mtimeMs;
+  expect(
+    "the holder refreshes the lock while it is alive",
+    after > before,
+    `before=${before} after=${after}`,
+  );
+
+  await slowRun;
+  expect(
+    "the lock is gone once the run is done",
+    !existsSync(heartbeatLock),
   );
 
   // ---- The Drive transport ----

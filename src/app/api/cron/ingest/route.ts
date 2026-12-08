@@ -5,6 +5,7 @@ import { clearPartialFiles, DriveAuthError, syncDriveToInbox } from "@/lib/drive
 import {
   driveConfigurationProblem,
   DRIVE_ENV_VARS,
+  isDriveConfigured,
   scrubDriveSecrets,
 } from "@/lib/drive-config";
 import { reconcilePendingJobs } from "@/lib/pending-jobs";
@@ -101,7 +102,8 @@ async function runIngest(start: number): Promise<NextResponse> {
   //     nothing new": a sync that silently found nothing would leave the
   //     owner believing their recordings were arriving when they had not
   //     been for a week.
-  const problem = driveConfigurationProblem();
+  const configured = isDriveConfigured();
+  const problem = configured ? null : driveConfigurationProblem();
   const credentialPresent = DRIVE_ENV_VARS.some(
     (name) => process.env[name] && process.env[name]?.trim()
   );

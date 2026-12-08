@@ -133,6 +133,22 @@ reported distinctly from "there was nothing new" on purpose: a run that
 quietly found nothing would leave the owner believing their recordings
 were still arriving when they had not been for a week.
 
+Three other responses are worth recognising:
+
+- `HTTP/1.1 200` with `{"ok": true, "busy": true, ...}` — another run
+  holds the lock, so this one did nothing. The scheduler calls the route
+  every five minutes and a large fetch can take longer than that; the
+  lock is what stops the two from overlapping. This is a normal outcome,
+  not a failure.
+- `HTTP/1.1 502` with `"error":"drive_not_configured"` — a credential is
+  half set up. The `message` names the variable that is missing. The
+  transport does not run in this state: a remote with no folder pinned
+  would read the whole Drive, and a credential that can write is not one
+  this app is allowed to hold.
+- `HTTP/1.1 200` with `drive.configured` false and no `error` — no Drive
+  credential exists at all. The Drive half is switched off and the inbox
+  scan and the reconcile pass still run.
+
 ## What the route does
 
 Two passes, in this order (see `src/app/api/cron/cleanup/route.ts`):
@@ -168,6 +184,16 @@ hit.
 
 Three passes, in this order (see `src/app/api/cron/ingest/route.ts`):
 
+0. **The lock.** The route takes a lock file in the inbox before it does
+   anything, and releases it afterwards. The scheduler calls the route
+   every five minutes and a large fetch can take longer than that, so two
+   runs must not overlap: they would fetch the same file twice and race
+   each other into the same inbox path. A run that finds the lock held
+   does nothing and says so with `"busy": true`. The holder refreshes the
+   lock's timestamp every two minutes, so a lock left behind by a killed
+   run is taken over after an hour of silence — a run that is merely slow
+   keeps its lock.
+
 1. **Drive transport** (`src/lib/drive-source.ts`). Lists the pinned Drive
    folder with `rclone lsjson`, keeps the audio files, skips the ones whose
    Drive id is already recorded as ingested, and copies each new one into
@@ -185,6 +211,10 @@ Three passes, in this order (see `src/app/api/cron/ingest/route.ts`):
    what completes an ingested recording without a browser: nothing else
    polls AssemblyAI for the result, so without this pass the transcript
    would sit unfinished until the next daily cleanup.
+
+The inbox is `/home/services/OpenOtter/inbox`, beside the upload
+directory and on the same filesystem, so a recording is moved rather than
+copied. The app creates it if it is not there.
 
 The Drive credential is defined entirely by `RCLONE_CONFIG_GDRIVE_*`
 environment variables — there is no rclone configuration file and no

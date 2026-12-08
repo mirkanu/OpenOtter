@@ -1,4 +1,4 @@
-import { mkdir, open, stat, unlink } from "fs/promises";
+import { mkdir, open, stat, unlink, utimes } from "fs/promises";
 import path from "path";
 import { INGEST_INBOX_DIR } from "./upload-paths";
 
@@ -20,8 +20,32 @@ import { INGEST_INBOX_DIR } from "./upload-paths";
  * old enough. Without that, a crashed run would stop the ingest for good.
  */
 
-/** How long a lock may be held before another run may take it over. */
+/**
+ * How long a lock may go WITHOUT A HEARTBEAT before another run may take
+ * it over.
+ *
+ * This measures silence, not duration. The holder refreshes the lock's
+ * timestamp every HEARTBEAT_MS; a lock that has not been refreshed for an
+ * hour belongs to a run that is no longer running. A lock's AGE on its own
+ * would be the wrong measure: a run fetching several large recordings can
+ * legitimately hold the lock for longer than an hour, and taking the
+ * lock from a run that is still working is exactly the overlap this lock
+ * exists to prevent.
+ */
 const LOCK_STALE_MS = 60 * 60 * 1000;
+
+/**
+ * How often the holder refreshes the lock.
+ *
+ * Two minutes, so a lock has to miss thirty heartbeats before it is
+ * considered abandoned. The interval can be overridden with
+ * `INGEST_LOCK_HEARTBEAT_MS` — the verifier uses that to prove the
+ * heartbeat works without waiting two minutes for it.
+ */
+const HEARTBEAT_MS = Math.max(
+  1000,
+  Number(process.env.INGEST_LOCK_HEARTBEAT_MS) || 2 * 60 * 1000
+);
 
 const LOCK_NAME = ".ingest.lock";
 
@@ -54,20 +78,31 @@ export async function acquireIngestLock(): Promise<IngestLock | null> {
       );
       await handle.close();
 
+      // The heartbeat. The holder says "I am still here" by refreshing
+      // the lock's timestamp. `unref` keeps the timer from holding the
+      // process open on its own.
+      const heartbeat = setInterval(() => {
+        const now = new Date();
+        utimes(lockPath, now, now).catch(() => {});
+      }, HEARTBEAT_MS);
+      if (typeof heartbeat.unref === "function") heartbeat.unref();
+
       let released = false;
       return {
         path: lockPath,
         async release() {
           if (released) return;
           released = true;
+          clearInterval(heartbeat);
           await unlink(lockPath).catch(() => {});
         },
       };
     } catch (error: any) {
       if (error?.code !== "EEXIST") throw error;
 
-      // The lock exists. If it is old enough, it belongs to a run that died,
-      // and the next run takes it over.
+      // The lock exists. If it has not been refreshed for long enough, it
+      // belongs to a run that is no longer running, and the next run
+      // takes it over.
       let age = 0;
       try {
         const info = await stat(lockPath);
@@ -79,7 +114,7 @@ export async function acquireIngestLock(): Promise<IngestLock | null> {
 
       if (age > LOCK_STALE_MS && attempt === 0) {
         console.warn(
-          `[ingest] taking over a lock that is ${Math.round(age / 1000)}s old`
+          `[ingest] taking over a lock that has not been refreshed for ${Math.round(age / 1000)}s`
         );
         await unlink(lockPath).catch(() => {});
         continue;
