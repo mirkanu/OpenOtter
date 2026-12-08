@@ -125,13 +125,19 @@ export function hasBeenTranscribed(sha256: string): boolean {
  * from the name means a file whose row was lost — a restored database, a
  * wiped table — is still recognised as a file the transport has already
  * seen, and is not fetched again on every run.
+ *
+ * A Google file id is an opaque string of letters and digits, with dashes
+ * and underscores. rclone composes an id for a Drive *shortcut* out of the
+ * shortcut's own id and the target's, separated by a comma — so a comma is
+ * allowed here too.
  */
+const DRIVE_ID_PATTERN = /^[A-Za-z0-9_-]{6,}(,[A-Za-z0-9_-]{6,})?$/;
+
 export function driveIdFromInboxName(name: string): string | null {
   const separator = name.indexOf("__");
   if (separator <= 0) return null;
   const id = name.slice(0, separator);
-  // A Google file id is a short opaque string; anything else is not one.
-  if (!/^[A-Za-z0-9_-]{6,}$/.test(id)) return null;
+  if (!DRIVE_ID_PATTERN.test(id)) return null;
   return id;
 }
 
@@ -147,7 +153,7 @@ export function originalNameFromInboxName(name: string): string {
   const separator = name.indexOf("__");
   if (separator <= 0) return name;
   const id = name.slice(0, separator);
-  if (!/^[A-Za-z0-9_-]{6,}$/.test(id)) return name;
+  if (!DRIVE_ID_PATTERN.test(id)) return name;
   return name.slice(separator + 2) || name;
 }
 
