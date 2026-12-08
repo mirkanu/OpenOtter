@@ -15,6 +15,12 @@ interface SettingsFormProps {
   initialNotificationEmail: string | null;
   /** The address that will actually be used (stored value wins). */
   effectiveNotificationEmail: string | null;
+  /** The people the owner expects to hear in their recordings. */
+  initialKnownSpeakers: string[];
+  /** Whether the known-speaker list holds names or roles. */
+  initialSpeakerIdentificationMode: "name" | "role";
+  /** Whether identification is switched on. */
+  initialSpeakerIdentificationEnabled: boolean;
 }
 
 // Receives the snapshot taken by the server-component shell and PUTs
@@ -30,6 +36,9 @@ export function SettingsForm({
   secretStorageReady,
   initialNotificationEmail,
   effectiveNotificationEmail,
+  initialKnownSpeakers,
+  initialSpeakerIdentificationMode,
+  initialSpeakerIdentificationEnabled,
 }: SettingsFormProps) {
   const [retentionDays, setRetentionDays] = useState<number>(initialRetentionDays);
   const [saving, setSaving] = useState(false);
@@ -47,6 +56,18 @@ export function SettingsForm({
     effectiveNotificationEmail
   );
   const [savingEmail, setSavingEmail] = useState(false);
+  // The known-speaker list is a plain preference, held as a textarea so the
+  // owner can paste a list and edit it in one place.
+  const [knownSpeakers, setKnownSpeakers] = useState<string>(
+    initialKnownSpeakers.join("\n")
+  );
+  const [speakerMode, setSpeakerMode] = useState<"name" | "role">(
+    initialSpeakerIdentificationMode
+  );
+  const [speakerEnabled, setSpeakerEnabled] = useState<boolean>(
+    initialSpeakerIdentificationEnabled
+  );
+  const [savingSpeakers, setSavingSpeakers] = useState(false);
 
   async function handleSave() {
     if (retentionDays < 1 || retentionDays > 365) {
@@ -102,6 +123,49 @@ export function SettingsForm({
       );
     } finally {
       setSavingEmail(false);
+    }
+  }
+
+  async function handleSaveSpeakers() {
+    // One entry per line; blank lines are dropped. An empty list CLEARS the
+    // stored list and turns identification off, which is what the owner
+    // means by removing everyone.
+    const list = knownSpeakers
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== "");
+
+    setSavingSpeakers(true);
+    try {
+      const res = await fetch("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          known_speakers: list,
+          speaker_identification_mode: speakerMode,
+          speaker_identification_enabled: list.length === 0 ? false : speakerEnabled,
+        }),
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        known_speakers?: string[];
+        speaker_identification_enabled?: boolean;
+        speaker_identification_active?: boolean;
+      };
+      if (!res.ok) {
+        throw new Error(body.error ?? `HTTP ${res.status}`);
+      }
+      setKnownSpeakers((body.known_speakers ?? list).join("\n"));
+      if (typeof body.speaker_identification_enabled === "boolean") {
+        setSpeakerEnabled(body.speaker_identification_enabled);
+      }
+      toast.success("Speaker names saved");
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to save the speaker names"
+      );
+    } finally {
+      setSavingSpeakers(false);
     }
   }
 
@@ -281,6 +345,70 @@ export function SettingsForm({
         </div>
 
         {emailSecrets.map(renderSecret)}
+      </div>
+
+      <div className="border-t pt-4 space-y-4">
+        <h2 className="text-sm font-medium">Speaker names</h2>
+        <p className="text-xs text-muted-foreground">
+          List the people who appear in your recordings, one per line. When this
+          is on, AssemblyAI names the speakers of each new transcript for you
+          — and you can still correct any name by hand. A recording with a
+          single speaker is left alone.
+        </p>
+
+        <div className="space-y-2">
+          <label className="text-sm font-medium block">Known speakers</label>
+          <textarea
+            className="block w-full min-w-0 rounded-md border border-input bg-background px-2 py-1.5 text-base"
+            style={{ minHeight: "6rem" }}
+            placeholder={"Michel Martin\nPeter DeCarlo"}
+            value={knownSpeakers}
+            onChange={(e) => setKnownSpeakers(e.target.value)}
+          />
+          <p className="text-xs text-muted-foreground">
+            {knownSpeakers.split("\n").filter((l) => l.trim() !== "").length}{" "}
+            name
+            {knownSpeakers.split("\n").filter((l) => l.trim() !== "").length === 1
+              ? ""
+              : "s"}{" "}
+            listed. Names are matched from the conversation, so a person who is
+            never mentioned cannot be picked out.
+          </p>
+        </div>
+
+        <div className="space-y-2">
+          <label className="text-sm font-medium block">Label speakers with</label>
+          <select
+            className="block w-full min-w-0 rounded-md border border-input bg-background px-2 text-base"
+            style={{ minHeight: "2.25rem" }}
+            value={speakerMode}
+            onChange={(e) => setSpeakerMode(e.target.value as "name" | "role")}
+          >
+            <option value="name">Their name</option>
+            <option value="role">Their role (e.g. Host, Guest)</option>
+          </select>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            id="speaker-identification-enabled"
+            checked={speakerEnabled}
+            disabled={knownSpeakers.split("\n").filter((l) => l.trim() !== "").length === 0}
+            onChange={(e) => setSpeakerEnabled(e.target.checked)}
+          />
+          <label htmlFor="speaker-identification-enabled" className="text-sm">
+            Name speakers automatically
+          </label>
+        </div>
+        <p className="text-xs text-muted-foreground">
+          Speaker identification is an AssemblyAI add-on charged at $0.02 per
+          audio hour, and only on recordings with more than one speaker.
+        </p>
+
+        <Button onClick={handleSaveSpeakers} disabled={savingSpeakers}>
+          {savingSpeakers ? "Saving…" : "Save speaker names"}
+        </Button>
       </div>
 
       <div className="border-t pt-4">

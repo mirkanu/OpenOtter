@@ -15,6 +15,10 @@ interface SyncedTranscriptProps {
   audioUrl: string; // proxy URL, e.g. /api/audio/{id} — pass "" if expired
   utterances: TranscriptUtterance[];
   initialSpeakerNames: Record<string, string>;
+  // The names AssemblyAI assigned, keyed by the diarisation label. They are
+  // shown when the owner has not typed a name of their own, and they are NOT
+  // written into the owner's map by pressing Apply.
+  initialAutoSpeakerNames?: Record<string, string>;
   onRenamed?: (names: Record<string, string>) => void;
 }
 
@@ -46,15 +50,34 @@ function getSpeakerColor(speaker: string): string {
   return colors[Math.abs(index) % colors.length] || colors[0];
 }
 
-export default function SyncedTranscript({ recordingId, audioUrl, utterances, initialSpeakerNames, onRenamed }: SyncedTranscriptProps) {
+export default function SyncedTranscript({ recordingId, audioUrl, utterances, initialSpeakerNames, initialAutoSpeakerNames, onRenamed }: SyncedTranscriptProps) {
   const audioPlayerRef = useRef<AudioPlayerRef>(null);
   const [currentTime, setCurrentTime] = useState(0);
   const lastUpdateTime = useRef<number>(0);
+  // The owner's own names, and the names AssemblyAI assigned. They are kept
+  // apart: the owner's win, and pressing Apply never turns an automatic name
+  // into a manual correction.
   const [speakerNames, setSpeakerNames] = useState<Record<string, string>>(initialSpeakerNames);
-  const [drafts, setDrafts] = useState<Record<string, string>>(() => ({ ...initialSpeakerNames }));
+  const [autoSpeakerNames] = useState<Record<string, string>>(initialAutoSpeakerNames ?? {});
+  const [drafts, setDrafts] = useState<Record<string, string>>(() => ({
+    ...(initialAutoSpeakerNames ?? {}),
+    ...initialSpeakerNames,
+  }));
+  // The speakers whose field the owner actually typed in. A field the owner
+  // never touched is not an edit, even when what it reads happens to differ
+  // from what the owner's map holds.
+  const [edited, setEdited] = useState<Set<string>>(() => new Set());
   const [isSaving, setIsSaving] = useState(false);
 
-  const displayName = (s: string) => speakerNames[s]?.trim() || s;
+  // The name a speaker is shown under: the owner's own name if there is one,
+  // otherwise the name AssemblyAI assigned, otherwise the raw label.
+  const displayName = (s: string) => {
+    const own = speakerNames[s]?.trim();
+    if (own) return own;
+    const assigned = autoSpeakerNames[s]?.trim();
+    if (assigned) return assigned;
+    return s;
+  };
 
   // Ordered list of unique original speaker labels, first-appearance order
   const speakers = useMemo(() => {
@@ -71,10 +94,39 @@ export default function SyncedTranscript({ recordingId, audioUrl, utterances, in
 
   const applyRenames = async () => {
     const previous = speakerNames;
-    const next: Record<string, string> = {};
+    // The owner's map starts from what is already there, so a name the owner
+    // typed is not lost by pressing Apply on an unrelated speaker.
+    const next: Record<string, string> = { ...speakerNames };
+
     for (const speaker of speakers) {
+      // A field the owner never typed in is not an edit: the owner's own
+      // entry for that speaker is left exactly as it is.
+      if (!edited.has(speaker)) continue;
+
       const trimmed = (drafts[speaker] ?? speaker).trim();
-      if (trimmed === "" || trimmed === speaker) continue;
+
+      if (trimmed === "") {
+        // The owner cleared the field — the speaker goes back to whatever the
+        // automatic assignment says, or to the raw label.
+        delete next[speaker];
+        continue;
+      }
+
+      if (trimmed === speaker) {
+        // The owner typed the raw label back. When the speaker has an
+        // automatic name, that is the owner saying "this one stays
+        // anonymous", so it is kept as an explicit override — otherwise an
+        // automatic assignment could never be taken back. Without an
+        // automatic name there is nothing to override, so the entry is
+        // dropped as before.
+        if (autoSpeakerNames[speaker]) {
+          next[speaker] = speaker;
+        } else {
+          delete next[speaker];
+        }
+        continue;
+      }
+
       next[speaker] = trimmed;
     }
 
@@ -170,9 +222,18 @@ export default function SyncedTranscript({ recordingId, audioUrl, utterances, in
                 <input
                   type="text"
                   value={drafts[speaker] ?? speaker}
-                  onChange={(e) =>
-                    setDrafts((prev) => ({ ...prev, [speaker]: e.target.value }))
-                  }
+                  onChange={(e) => {
+                    setDrafts((prev) => ({ ...prev, [speaker]: e.target.value }));
+                    // Remember that this field was touched: a field the owner
+                    // never typed in is not an edit, even when what it reads
+                    // differs from what the owner's map holds.
+                    setEdited((prev) => {
+                      if (prev.has(speaker)) return prev;
+                      const next = new Set(prev);
+                      next.add(speaker);
+                      return next;
+                    });
+                  }}
                   className="block w-full min-w-0 rounded-md border border-input bg-background px-2 text-base"
                   style={{ minHeight: "2.25rem" }}
                 />

@@ -17,6 +17,7 @@
 
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { join, resolve } from "node:path";
 import Database from "better-sqlite3";
 
 const BASE_URL = process.env.BASE_URL ?? "http://127.0.0.1:3111";
@@ -24,6 +25,24 @@ const DB_PATH = process.env.DATABASE_PATH ?? "";
 const NO_KEY = process.argv.includes("--no-key");
 const BAD_KEY = process.argv.includes("--bad-key");
 const PLAINTEXT = "verify-secret-value-0123456789";
+
+const repo = resolve(import.meta.dirname, "..", "..");
+
+/**
+ * The eligible credentials, read from the shipped source.
+ *
+ * The list is read rather than hard-coded because it grows: the Resend key
+ * joined it when transcript emails landed, and a hard-coded count would have
+ * failed then. The source is the only place that knows the list.
+ */
+function eligibleCredentialNames() {
+  const source = readFileSync(join(repo, "src", "lib", "secrets.ts"), "utf8");
+  const block = source.slice(
+    source.indexOf("ELIGIBLE_CREDENTIALS"),
+    source.indexOf("];", source.indexOf("ELIGIBLE_CREDENTIALS"))
+  );
+  return [...block.matchAll(/name:\s*"([^"]+)"/g)].map((m) => m[1]);
+}
 
 const failures = [];
 let passed = 0;
@@ -56,14 +75,17 @@ async function main() {
     typeof settings.secret_storage_ready === "boolean",
     `secret_storage_ready=${settings.secret_storage_ready}`,
   );
+  const eligible = eligibleCredentialNames();
   expect(
     "GET /api/settings lists the eligible credentials",
-    Array.isArray(settings.secrets) && settings.secrets.length === 1,
-    `secrets=${JSON.stringify(settings.secrets)}`,
+    Array.isArray(settings.secrets) &&
+      settings.secrets.length === eligible.length &&
+      eligible.every((name) => settings.secrets.some((s) => s.name === name)),
+    `secrets=${JSON.stringify(settings.secrets?.map((s) => s.name))} eligible=${JSON.stringify(eligible)}`,
   );
   expect(
-    "the only eligible credential is the AssemblyAI key",
-    settings.secrets?.[0]?.name === "assemblyai_api_key",
+    "the AssemblyAI key is among the eligible credentials",
+    settings.secrets?.some((s) => s.name === "assemblyai_api_key"),
   );
   expect(
     "GET /api/settings leaks no credential value",

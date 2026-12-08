@@ -90,6 +90,22 @@ function runMigrations(db: Database.Database): void {
     db.exec('ALTER TABLE recordings ADD COLUMN email_error TEXT');
   }
 
+  // --- Speaker identification (added by auto-speaker-identification) ---
+  // auto_speaker_names_json: the names AssemblyAI assigned to the speakers,
+  // keyed by the transcript's own diarisation labels. Kept in a column of
+  // its own so that an automatic assignment can never overwrite a name the
+  // owner typed by hand (speaker_names_json).
+  //
+  // assemblyai_transcript_id: the transcript this recording came from. It is
+  // what lets a transcript that was already transcribed be named afterwards,
+  // without the audio being transcribed again.
+  if (!names.has('auto_speaker_names_json')) {
+    db.exec('ALTER TABLE recordings ADD COLUMN auto_speaker_names_json TEXT');
+  }
+  if (!names.has('assemblyai_transcript_id')) {
+    db.exec('ALTER TABLE recordings ADD COLUMN assemblyai_transcript_id TEXT');
+  }
+
   // --- Retention columns (added by 261021-d8r) ---
   if (!names.has('pinned')) {
     db.exec('ALTER TABLE recordings ADD COLUMN pinned INTEGER DEFAULT 0');

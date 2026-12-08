@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { ExportButton } from "@/components/ExportButton";
+import { IdentifySpeakersButton } from "@/components/IdentifySpeakersButton";
 import { KeepLongerButton } from "@/components/KeepLongerButton";
 import SyncedTranscript from "@/components/SyncedTranscript";
 import type { RecordingMetadata } from "@/lib/types";
@@ -30,6 +31,11 @@ export default function RecordingDetailClient({
   // Single source of truth for speaker names — shared between ExportButton and
   // SyncedTranscript so a rename applied in the transcript is reflected in
   // Export immediately, without a page reload.
+  //
+  // This is the OWNER's map only. The names AssemblyAI assigned live in
+  // recording.auto_speaker_names and are resolved against this one, so the
+  // owner's name always wins and an automatic name is never turned into a
+  // manual one by opening the control.
   const [speakerNames, setSpeakerNames] = useState<Record<string, string>>(
     recording.speaker_names ?? {}
   );
@@ -56,8 +62,17 @@ export default function RecordingDetailClient({
           {speakerCountDisplay && <span>{speakerCountDisplay}</span>}
           {confidenceDisplay && <span>{confidenceDisplay}</span>}
         </div>
-        {/* Export button per D-13 — always reflects live speakerNames state */}
+        {/* Export button per D-13 — always reflects live speakerNames state.
+            The automatic names ride along on the recording, so the export
+            resolves the owner's name first and the assigned one second. */}
         <ExportButton recording={{ ...recording, speaker_names: speakerNames }} />
+        {/* Name the speakers of a transcript that was already transcribed.
+            The audio is not transcribed again and the transcript's text does
+            not change. */}
+        <IdentifySpeakersButton
+          recordingId={recordingId}
+          disabled={recording.status !== "completed"}
+        />
         {/* Keep-longer pin button — disabled when audio is gone */}
         <KeepLongerButton
           recordingId={recordingId}
@@ -86,6 +101,7 @@ export default function RecordingDetailClient({
           audioUrl={hasAudio ? audioUrl : ""}
           utterances={recording.utterances}
           initialSpeakerNames={recording.speaker_names ?? {}}
+          initialAutoSpeakerNames={recording.auto_speaker_names ?? {}}
           onRenamed={setSpeakerNames}
         />
       ) : (

@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Download } from "lucide-react";
 import { toast } from "sonner";
 import { formatDuration, formatDate } from "@/lib/utils";
+import { effectiveSpeakerNames } from "@/lib/speaker-names";
 import type { RecordingMetadata } from "@/lib/types";
 
 // Build markdown export content synchronously from already-loaded data.
@@ -24,7 +25,9 @@ function buildMarkdownExport(recording: RecordingMetadata): string {
     "",
   ].filter(Boolean);
 
-  const names = recording.speaker_names ?? {};
+  // The owner's own names win over the automatic ones; the automatic ones
+  // win over the raw label.
+  const names = effectiveSpeakerNames(recording);
   for (const utterance of recording.utterances ?? []) {
     const displayName = names[utterance.speaker]?.trim() || utterance.speaker;
     lines.push(`**${displayName}:** ${utterance.text}`);

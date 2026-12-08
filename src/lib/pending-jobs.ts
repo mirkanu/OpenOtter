@@ -2,6 +2,7 @@ import { getDatabase } from './database';
 import { getTranscriptionResult } from './assemblyai';
 import { saveRecording, updateTranscribedAt } from './recording-store';
 import { sendTranscriptEmail } from './email';
+import { identifyRecordingSpeakers } from './speaker-identification';
 
 /**
  * Pending transcription jobs that the server has submitted to AssemblyAI but
@@ -133,6 +134,16 @@ export async function reconcilePendingJobs(): Promise<ReconcileResult> {
           const justCompleted = updateTranscribedAt(id, new Date().toISOString());
 
           if (justCompleted) {
+            // Name the speakers BEFORE the email is built, so the email
+            // carries the names rather than the anonymous labels. Same
+            // function the client poll uses, so the two completion paths
+            // cannot drift apart.
+            try {
+              await identifyRecordingSpeakers(id);
+            } catch (e) {
+              console.warn(`[reconcile] speaker identification failed for ${id}:`, e);
+            }
+
             // A job the client never saw completed still gets its transcript
             // emailed. The send claims the recording, so if the client poll
             // and this pass both observe the completion, only one email goes

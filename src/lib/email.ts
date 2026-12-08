@@ -2,6 +2,7 @@ import { getDatabase } from "./database";
 import { getRecordingById } from "./recording-store";
 import { getSecret, hasSecret } from "./secrets";
 import { getNotificationEmail } from "./settings";
+import { effectiveSpeakerNames } from "./speaker-names";
 import type { RecordingMetadata } from "./types";
 
 /**
@@ -118,7 +119,7 @@ export function buildTranscriptEmailBody(recording: RecordingMetadata): string {
   lines.push(`Recorded: ${recordedAt}`);
   lines.push("");
 
-  const names = recording.speaker_names ?? {};
+  const names = effectiveSpeakerNames(recording);
   const utterances = recording.utterances ?? [];
 
   if (utterances.length > 0) {

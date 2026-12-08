@@ -13,6 +13,8 @@
  * every case:
  *   - a transcript job id containing "error" reports a failed transcription
  *   - a recipient containing "fail@" is rejected by the stubbed provider
+ *   - a transcript job id containing "solo" reports a single-speaker
+ *     transcript
  *
  * Environment:
  *   OPENOTTER_STUB_LOG   file the intercepted calls are appended to
@@ -57,6 +59,74 @@ globalThis.fetch = async function stubbedFetch(input, init) {
     return json({ id: "stub-email-id" }, 200);
   }
 
+  // ---- AssemblyAI: the Speech Understanding gateway (speaker identification) ----
+  // The mapping is keyed by the transcript's OWN diarisation labels, the way
+  // the real service answers. The stub always names both speakers, so the
+  // verifier can see that a manual name wins over it and that a solo
+  // transcript is never asked about at all.
+  if (url.startsWith("https://llm-gateway.assemblyai.com/v1/understanding")) {
+    const body = init?.body ? JSON.parse(String(init.body)) : {};
+    record({ kind: "understanding", method, url, body });
+    return json(
+      {
+        speech_understanding: {
+          response: {
+            speaker_identification: {
+              status: "success",
+              mapping: { A: "Michel Martin", B: "Peter DeCarlo" },
+            },
+          },
+        },
+      },
+      200
+    );
+  }
+
+  // ---- AssemblyAI: a new transcription is submitted ----
+  // The after-the-fact naming must NOT submit a transcription, so the stub
+  // records one if it ever happens.
+  if (
+    url === "https://api.assemblyai.com/v2/transcript" &&
+    method === "POST"
+  ) {
+    record({ kind: "assemblyai-submit", method, url });
+    return json(
+      { id: "stub-submitted-transcript", status: "queued", utterances: [] },
+      200
+    );
+  }
+
+  // ---- AssemblyAI: the transcript list ----
+  // Used when a recording has to find the transcript it came from. The stub
+  // always reports the same one transcript, whose utterances match the
+  // stubbed status poll below, so the fingerprint match succeeds.
+  if (url.startsWith("https://api.assemblyai.com/v2/transcript?")) {
+    record({ kind: "assemblyai-list", method, url });
+    return json(
+      {
+        page_details: {
+          limit: 100,
+          result_count: 1,
+          current_url: url,
+          prev_url: null,
+          next_url: null,
+        },
+        transcripts: [
+          {
+            id: "stub-transcript-1",
+            audio_url: "https://cdn.assemblyai.com/upload/stub.mp3",
+            completed: "2026-12-07T10:00:00Z",
+            created: "2026-12-07T10:00:00Z",
+            error: null,
+            resource_url: "https://api.assemblyai.com/v2/transcript/stub-transcript-1",
+            status: "completed",
+          },
+        ],
+      },
+      200
+    );
+  }
+
   // ---- AssemblyAI: the transcript status poll ----
   if (url.startsWith("https://api.assemblyai.com/v2/transcript/")) {
     const jobId = url.split("/v2/transcript/")[1].split("?")[0];
@@ -68,6 +138,28 @@ globalThis.fetch = async function stubbedFetch(input, init) {
           status: "error",
           error: "stubbed transcription error",
           utterances: [],
+        },
+        200
+      );
+    }
+    if (jobId.includes("solo")) {
+      // One voice. The identification must never be requested for this.
+      return json(
+        {
+          id: jobId,
+          status: "completed",
+          text: "A single voice.",
+          audio_duration: 12,
+          confidence: 0.99,
+          utterances: [
+            {
+              speaker: "A",
+              text: "A single voice.",
+              start: 0,
+              end: 12000,
+              confidence: 0.99,
+            },
+          ],
         },
         200
       );

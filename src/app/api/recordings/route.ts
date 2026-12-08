@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { saveRecording, getAllRecordings, updateTranscribedAt } from "@/lib/recording-store";
 import { sendTranscriptEmail } from "@/lib/email";
+import { identifyRecordingSpeakers } from "@/lib/speaker-identification";
 import type { TranscriptResult } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -67,6 +68,18 @@ export async function POST(request: NextRequest) {
         new Date().toISOString()
       );
       if (justCompleted) {
+        // Name the speakers BEFORE the email is built, so the email carries
+        // the names rather than the anonymous labels. Same function the other
+        // two completion paths use, so the three cannot drift apart.
+        try {
+          await identifyRecordingSpeakers(recordingId);
+        } catch (e) {
+          console.warn(
+            `[speakers] failed to identify speakers for ${recordingId}:`,
+            e
+          );
+        }
+
         try {
           await sendTranscriptEmail(recordingId);
         } catch (e) {

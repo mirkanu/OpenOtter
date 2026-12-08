@@ -67,6 +67,14 @@ export interface RecordingMetadata {
   recorded_at?: string;      // ISO string from audio file metadata (music-metadata); null if not embedded
   transcribed_at?: string;   // ISO string set when AssemblyAI transcription status becomes 'completed'
   speaker_names?: Record<string, string>;  // original speaker label -> custom display name
+  // Automatically assigned speaker names (added by auto-speaker-identification).
+  // Kept apart from speaker_names so an automatic assignment can never
+  // overwrite a name the owner typed by hand.
+  auto_speaker_names?: Record<string, string>;
+  // The AssemblyAI transcript id this recording's transcript came from. It is
+  // what lets an already-transcribed recording be named without being
+  // transcribed again.
+  assemblyai_transcript_id?: string;
   transcript_text?: string;    // the flat AssemblyAI transcript text (added by auto-send-transcript-emails)
   // Transcript email delivery state (added by auto-send-transcript-emails)
   email_sent_at?: string | null;    // ISO/SQLite datetime — set once the email went out

@@ -1,7 +1,7 @@
 import { getStorageStats } from "@/lib/vercel-blob";
 import { getDatabase } from "@/lib/database";
 import { isSecretStorageReady, listSecretState } from "@/lib/secrets";
-import { getNotificationEmail } from "@/lib/settings";
+import { getNotificationEmail, getSpeakerIdentificationState } from "@/lib/settings";
 import { resolveNotificationEmail } from "@/lib/email";
 import { SettingsForm } from "@/components/SettingsForm";
 
@@ -18,6 +18,7 @@ export default async function SettingsPage() {
     .get() as { value: string } | undefined;
   const initialRetentionDays = parseInt(row?.value ?? "7", 10);
   const initialStats = await getStorageStats();
+  const speakers = getSpeakerIdentificationState();
 
   return (
     <main className="container mx-auto p-6">
@@ -29,6 +30,9 @@ export default async function SettingsPage() {
         secretStorageReady={isSecretStorageReady()}
         initialNotificationEmail={getNotificationEmail()}
         effectiveNotificationEmail={resolveNotificationEmail()}
+        initialKnownSpeakers={speakers.knownSpeakers}
+        initialSpeakerIdentificationMode={speakers.mode}
+        initialSpeakerIdentificationEnabled={speakers.enabled}
       />
     </main>
   );
