@@ -224,6 +224,66 @@ function runMigrations(db: Database.Database): void {
     )
   `);
 
+  // --- Ingested files (added by auto-ingest-from-cloud-folder) ---
+  // One row per file the ingest has taken in, so a file is never taken in
+  // twice.
+  //
+  //   drive_id    the Google Drive file id — the CHEAP check ("have I seen
+  //               this file before?"). Null for a file that reached the
+  //               inbox by some other route.
+  //   sha256      the hash of the file's BYTES — the AUTHORITATIVE check
+  //               ("have I transcribed these bytes before?"). Null between
+  //               the transfer and the transcription.
+  //   local_path  where the file was placed, in the inbox.
+  //   status      how far the file has got: 'transferring' (claimed by a
+  //               transport, not yet fetched), 'copied' (in the inbox, not
+  //               yet transcribed) or 'ingested' (submitted for
+  //               transcription).
+  //   ingested_at when the file was transcribed. Null while it is still
+  //               queued.
+  //
+  // A row is written when a transport hands a file over, and completed when
+  // the ingest has transcribed it. The intermediate states are what let a
+  // repeated Drive export (a second file id, the same bytes) cost one
+  // transcription, and what lets an interrupted run be retried rather than
+  // leaving a file that looks brand new every time.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS ingested_files (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      drive_id    TEXT,
+      sha256      TEXT,
+      source_path TEXT,
+      local_path  TEXT,
+      filename    TEXT,
+      status      TEXT NOT NULL DEFAULT 'ingested',
+      ingested_at TEXT,
+      created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+    )
+  `);
+
+  // The Drive id is unique: a file id identifies one file in one Drive, and
+  // it is the key the transport's skip check uses. A partial index, because
+  // rows without a Drive id (files dropped into the inbox by hand) would
+  // otherwise collide on NULL.
+  db.exec(
+    `CREATE UNIQUE INDEX IF NOT EXISTS ingested_files_drive_id_uniq
+     ON ingested_files(drive_id) WHERE drive_id IS NOT NULL`
+  );
+
+  // The hash is not unique: two Drive files can hold the same bytes, and
+  // both rows are wanted — the second is the proof that the re-export was
+  // seen and does not need transcribing again.
+  db.exec(
+    `CREATE INDEX IF NOT EXISTS ingested_files_sha256_idx
+     ON ingested_files(sha256)`
+  );
+
+  db.exec(
+    `CREATE INDEX IF NOT EXISTS ingested_files_local_path_idx
+     ON ingested_files(local_path)`
+  );
+
   // --- One-time backfill — populate delete_after for existing rows using the
   // seeded default_retention_days so the first cleanup sweep clears most of
   // the backlog. Safe to re-run: WHERE delete_after IS NULL guard skips already-set rows.

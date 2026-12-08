@@ -21,10 +21,51 @@
  */
 
 import { appendFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 
 const LOG = process.env.OPENOTTER_STUB_LOG ?? "";
 
 const originalFetch = globalThis.fetch;
+
+/** How many transcriptions have been submitted in this process. */
+let submitCounter = 0;
+
+/**
+ * The hashes of the files that should fail to transcribe.
+ *
+ * A comma-separated list in STUB_ERROR_SHA256. A file whose bytes hash to
+ * one of them is transcribed as a failure, so the test can prove that a
+ * failed transcription sends no email and shows the failure on the
+ * recording.
+ */
+const errorHashes = new Set(
+  (process.env.STUB_ERROR_SHA256 ?? "")
+    .split(",")
+    .map((h) => h.trim())
+    .filter(Boolean)
+);
+
+/**
+ * The hashes of the files whose SUBMISSION should fail once.
+ *
+ * STUB_SUBMIT_FAIL_ONCE_SHA256 names the bytes of a file whose first
+ * submission is refused by the service. The submission itself fails —
+ * not the transcription — so the test can prove that a file whose
+ * submission failed goes back where it was found, and is picked up again
+ * on the next run.
+ *
+ * It fails once, not always: the second attempt succeeds, which is what
+ * makes the retry testable.
+ */
+const submitFailOnceHashes = new Set(
+  (process.env.STUB_SUBMIT_FAIL_ONCE_SHA256 ?? "")
+    .split(",")
+    .map((h) => h.trim())
+    .filter(Boolean)
+);
+
+/** The hashes whose submission has already been refused once. */
+const submitFailedAlready = new Set();
 
 function record(entry) {
   if (!LOG) return;
@@ -40,6 +81,35 @@ function json(body, status = 200) {
     status,
     headers: { "Content-Type": "application/json" },
   });
+}
+
+/**
+ * The bytes of a request body, whatever shape it arrives in.
+ *
+ * The AssemblyAI SDK uploads a local file as a web ReadableStream (it
+ * reads the file with `createReadStream` and converts it), so the body
+ * here is a stream and not a Buffer. A Buffer, a string and a typed array
+ * are all accepted too.
+ */
+async function bodyBytes(body) {
+  if (body === undefined || body === null) return Buffer.alloc(0);
+  if (typeof body === "string") return Buffer.from(body);
+  if (Buffer.isBuffer(body)) return body;
+  if (ArrayBuffer.isView(body)) {
+    return Buffer.from(body.buffer, body.byteOffset, body.byteLength);
+  }
+  if (body instanceof ArrayBuffer) return Buffer.from(body);
+  if (typeof body.getReader === "function") {
+    const reader = body.getReader();
+    const chunks = [];
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(Buffer.from(value));
+    }
+    return Buffer.concat(chunks);
+  }
+  return Buffer.from(String(body));
 }
 
 globalThis.fetch = async function stubbedFetch(input, init) {
@@ -82,6 +152,25 @@ globalThis.fetch = async function stubbedFetch(input, init) {
     );
   }
 
+  // ---- AssemblyAI: the audio file is uploaded ----
+  // The SDK uploads a LOCAL FILE before it submits the transcript, so this
+  // endpoint is reached first. Without it, a submit would try to reach the
+  // real AssemblyAI with a made-up key.
+  //
+  // The upload URL carries the hash of the uploaded bytes, so the submit
+  // endpoint below can tell WHICH file this was — which is how the test
+  // makes one particular recording fail.
+  if (url === "https://api.assemblyai.com/v2/upload" && method === "POST") {
+    record({ kind: "assemblyai-upload", method, url });
+    const hash = createHash("sha256")
+      .update(await bodyBytes(init?.body))
+      .digest("hex");
+    return json(
+      { upload_url: `https://cdn.assemblyai.com/upload/${hash}.bin` },
+      200
+    );
+  }
+
   // ---- AssemblyAI: a new transcription is submitted ----
   // The after-the-fact naming must NOT submit a transcription, so the stub
   // records one if it ever happens.
@@ -90,10 +179,37 @@ globalThis.fetch = async function stubbedFetch(input, init) {
     method === "POST"
   ) {
     record({ kind: "assemblyai-submit", method, url });
-    return json(
-      { id: "stub-submitted-transcript", status: "queued", utterances: [] },
-      200
-    );
+
+    const body = init?.body ? JSON.parse(String(init.body)) : {};
+    const audioUrl = String(body.audio_url ?? "");
+    const hash = audioUrl.split("/").pop()?.replace(/\.bin$/, "") ?? "";
+
+    // A DIFFERENT id for every submission: the pending-jobs table is keyed
+    // by the job id, so two recordings that share one id would collide and
+    // the second would overwrite the first.
+    let id = `stub-submitted-transcript-${++submitCounter}`;
+
+    // A file whose bytes are listed in STUB_ERROR_SHA256 is transcribed as a
+    // FAILURE. The status poll below sees the "error" in the job id and
+    // reports it, which is how the test proves a failed transcription sends
+    // no email and shows the failure on the recording.
+    if (errorHashes.has(hash)) {
+      id = `stub-error-transcript-${hash.slice(0, 8)}`;
+    }
+
+    // A file whose bytes are listed in STUB_SUBMIT_FAIL_ONCE_SHA256 has its
+    // SUBMISSION refused — once. This is the case where the service is
+    // unreachable at the moment the file is handed over, and the file must
+    // not be lost.
+    if (submitFailOnceHashes.has(hash) && !submitFailedAlready.has(hash)) {
+      submitFailedAlready.add(hash);
+      return json(
+        { error: "stubbed submission failure: the service is unavailable" },
+        503
+      );
+    }
+
+    return json({ id, status: "queued", utterances: [] }, 200);
   }
 
   // ---- AssemblyAI: the transcript list ----

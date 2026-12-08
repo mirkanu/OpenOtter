@@ -1,9 +1,17 @@
-# OpenOtter Audio Retention Cron
+# OpenOtter Scheduled Jobs
 
-This project runs the daily retention cleanup via a **local Hetzner crontab
-entry** that hits `POST http://localhost:3009/api/cron/cleanup` with the
-`x-cron-secret` header. The route is gated by that header so any caller
-without the secret gets a `403`.
+This project runs two scheduled jobs via **local Hetzner crontab entries** that
+hit `POST http://localhost:3009/api/cron/<route>` with the `x-cron-secret`
+header. The routes are gated by that header so any caller without the secret
+gets a `403`.
+
+| Job | Route | Interval | Why |
+|-----|-------|----------|-----|
+| Retention cleanup | `/api/cron/cleanup` | daily at 04:00 | Deletes recordings past their retention date. Once a day is plenty. |
+| Drive ingest | `/api/cron/ingest` | every 5 minutes | Fetches new recordings from Google Drive and completes their transcripts. A recording should finish in minutes, not at the next daily cleanup. |
+
+Both use the same `CRON_SECRET`, the same source-the-env-file shell form, and
+the same log-file shape.
 
 ## Why local cron, not Cloudflare Trigger
 
@@ -31,13 +39,14 @@ grep '^CRON_SECRET=' /home/services/.env.production
 If the line is missing, add one (any high-entropy random token) and run
 `pm2 reload openotter` so the value is picked up.
 
-### 2. Install the cron entry
+### 2. Install the cron entries
 
-The cleanup runs at `04:00` host-local time, every day. The entry is
-in the `claude` user's crontab:
+The cleanup runs at `04:00` host-local time, every day. The ingest runs
+every five minutes. Both are in the `claude` user's crontab:
 
 ```cron
-0 4 * * * /bin/bash -c '. /home/services/.env.production && curl -sS -X POST -H "x-cron-secret: $CRON_SECRET" http://localhost:3009/api/cron/cleanup' >> /home/services/OpenOtter/logs/cron-cleanup.log 2>&1
+0 4 * * * /bin/bash -c ". /home/services/.env.production 2>/dev/null && curl -sS -X POST -H \"x-cron-secret: \$CRON_SECRET\" http://localhost:3009/api/cron/cleanup" >> /home/services/OpenOtter/logs/cron-cleanup.log 2>&1
+*/5 * * * * /bin/bash -c ". /home/services/.env.production 2>/dev/null && curl -sS -X POST -H \"x-cron-secret: \$CRON_SECRET\" http://localhost:3009/api/cron/ingest" >> /home/services/OpenOtter/logs/cron-ingest.log 2>&1
 ```
 
 Why this form:
@@ -51,14 +60,15 @@ Why this form:
 - `>> …log 2>&1` matches the shape of the existing entries already
   in the user's crontab (`prune-old-data.js`, `backup.sh`).
 
-To inspect: `crontab -l | grep cron-cleanup` (or `crontab -l` for the
+To inspect: `crontab -l | grep cron-` (or `crontab -l` for the
 full crontab).
 
 To install (idempotent — appends only if missing):
 
 ```sh
-CRON_LINE='0 4 * * * /bin/bash -c ". /home/services/.env.production && curl -sS -X POST -H \"x-cron-secret: \$CRON_SECRET\" http://localhost:3009/api/cron/cleanup" >> /home/services/OpenOtter/logs/cron-cleanup.log 2>&1'
-( crontab -l 2>/dev/null | grep -v cron-cleanup; echo "$CRON_LINE" ) | crontab -
+CLEANUP_LINE='0 4 * * * /bin/bash -c ". /home/services/.env.production 2>/dev/null && curl -sS -X POST -H \"x-cron-secret: \$CRON_SECRET\" http://localhost:3009/api/cron/cleanup" >> /home/services/OpenOtter/logs/cron-cleanup.log 2>&1'
+INGEST_LINE='*/5 * * * * /bin/bash -c ". /home/services/.env.production 2>/dev/null && curl -sS -X POST -H \"x-cron-secret: \$CRON_SECRET\" http://localhost:3009/api/cron/ingest" >> /home/services/OpenOtter/logs/cron-ingest.log 2>&1'
+( crontab -l 2>/dev/null | grep -v cron-cleanup | grep -v cron-ingest; echo "$CLEANUP_LINE"; echo "$INGEST_LINE" ) | crontab -
 ```
 
 ### 3. Verify
@@ -82,6 +92,46 @@ process (verify with `cat /proc/$(pgrep -f 'next-server' | head -1)/environ | tr
 
 The full cleanup output also lands in
 `logs/cron-cleanup.log` (one line per cron invocation).
+
+The ingest route answers the same way:
+
+```sh
+curl -i -X POST \
+  -H "x-cron-secret: $CRON_SECRET" \
+  http://localhost:3009/api/cron/ingest
+```
+
+Expected response: `HTTP/1.1 200` with a body like
+
+```json
+{
+  "ok": true,
+  "drive": {
+    "configured": true,
+    "listed": 12,
+    "skippedNotAudio": 6,
+    "skippedAlreadyTakenIn": 10,
+    "transferred": ["New recording.m4a"],
+    "failed": []
+  },
+  "ingest": {
+    "candidates": 1,
+    "skippedNotAudio": 0,
+    "skippedDuplicate": 0,
+    "submitted": 1,
+    "errors": []
+  },
+  "reconcile": { "reconciled": 1, "stillRunning": 0, "errors": 0, "pruned": 0 },
+  "partialsRemoved": 0,
+  "durationMs": 8421
+}
+```
+
+`HTTP/1.1 502` with `"error":"drive_auth_failed"` means the Drive
+credential was refused — a revoked or expired refresh token. It is
+reported distinctly from "there was nothing new" on purpose: a run that
+quietly found nothing would leave the owner believing their recordings
+were still arriving when they had not been for a week.
 
 ## What the route does
 
@@ -114,6 +164,37 @@ Logs each deletion via `console.log('[cleanup] <context>')` (visible in
 PM2's `openotter.log` rotation) and an aggregate summary line per cron
 hit.
 
+## What the ingest route does
+
+Three passes, in this order (see `src/app/api/cron/ingest/route.ts`):
+
+1. **Drive transport** (`src/lib/drive-source.ts`). Lists the pinned Drive
+   folder with `rclone lsjson`, keeps the audio files, skips the ones whose
+   Drive id is already recorded as ingested, and copies each new one into
+   the inbox with `rclone copyto`. The transfer goes to a hidden
+   `.partial-<uuid>` name and is renamed into place afterwards, so an
+   interrupted fetch never leaves a truncated file that looks like a
+   recording.
+2. **Inbox scan** (`src/lib/ingest.ts`). Reads the inbox directory,
+   accepts only the supported audio extensions, hashes each candidate with
+   SHA-256, skips any whose bytes have already been transcribed, moves the
+   file into `UPLOAD_DIR` under its content hash, submits it to AssemblyAI
+   and records the pending job.
+3. **Reconcile** (`src/lib/pending-jobs.ts`). The same pass the cleanup
+   route runs, on a five-minute interval instead of a daily one. This is
+   what completes an ingested recording without a browser: nothing else
+   polls AssemblyAI for the result, so without this pass the transcript
+   would sit unfinished until the next daily cleanup.
+
+The Drive credential is defined entirely by `RCLONE_CONFIG_GDRIVE_*`
+environment variables — there is no rclone configuration file and no
+credential in the database. rclone is invoked with `RCLONE_CONFIG=/dev/null`
+so that the token it refreshes is never written to a file.
+
+The Drive pass is skipped entirely when the credential is not configured,
+and the inbox pass still runs: a file already fetched must not be stranded
+because the credential expired.
+
 ## Do NOT
 
 - Edit `/etc/crontab` — the user-level crontab is the right home for
@@ -121,6 +202,11 @@ hit.
 - Hardcode `CRON_SECRET` in any committed file. The value lives in
   `/home/services/.env.production` and is loaded via `loadEnv()` in
   `ecosystem.config.js`.
+- Put the Drive credential in an rclone configuration file, in the
+  database, or in the settings screen. It is an environment variable and
+  nothing else.
+- Run the ingest on the daily cleanup's schedule. A recording should
+  finish in minutes; the daily pass is for retention, not for ingesting.
 - Re-introduce a `pm2 cron`-style entry in `ecosystem.config.js` —
   PM2's `cron_restart` runs as a separate dedicated process and is
   worse-tooled than system cron for this. System crontab is fine.
