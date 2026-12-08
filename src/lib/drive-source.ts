@@ -8,6 +8,7 @@ import {
   DRIVE_REMOTE,
   RCLONE_BIN,
   rcloneEnv,
+  scrubDriveSecrets,
 } from "./drive-config";
 import { INGEST_INBOX_DIR } from "./upload-paths";
 import { isSupportedAudioFilename } from "./audio-formats";
@@ -69,7 +70,19 @@ export class DriveAuthError extends Error {
   }
 }
 
-const RCLONE_TIMEOUT_MS = 180_000;
+/**
+ * How long a single rclone call may take.
+ *
+ * A LISTING is quick, but a COPY downloads the file: the longest
+ * recording in the owner's folder is four hours and 117 MB, and the
+ * transfer takes as long as the link to Google takes. The scheduler calls
+ * the ingest every five minutes, so a transfer that runs long is not a
+ * problem — the lock stops a second run from starting on top of it — but
+ * the transfer must not be cut off halfway. Thirty minutes is generous
+ * enough for a slow link and bounded enough that a hung transfer does
+ * not hold the lock for ever.
+ */
+const RCLONE_TIMEOUT_MS = 30 * 60 * 1000;
 
 /**
  * Runs rclone with the given arguments.
@@ -103,10 +116,12 @@ async function runRclone(args: string[]): Promise<string> {
       )
     ) {
       throw new DriveAuthError(
-        `Google Drive refused the credential: ${detail.trim().slice(0, 400)}`
+        `Google Drive refused the credential: ${scrubDriveSecrets(detail.trim()).slice(0, 400)}`
       );
     }
-    throw new Error(`rclone ${args[0]} failed: ${detail.trim().slice(0, 400)}`);
+    throw new Error(
+      `rclone ${args[0]} failed: ${scrubDriveSecrets(detail.trim()).slice(0, 400)}`
+    );
   }
 }
 
@@ -160,10 +175,25 @@ export async function listDriveFiles(): Promise<DriveEntry[]> {
  * first. The original name is kept intact after the id, so the inbox is
  * still readable, and the row in the database remembers what the file was
  * actually called.
+ *
+ * A name longer than the limit is shortened, but never so far that the
+ * extension goes: the format filter decides what is audio by extension,
+ * and a recording whose extension was cut off would sit in the inbox
+ * forever, rejected as if it were not audio.
  */
 function inboxName(driveId: string, name: string): string {
-  const base = path.posix.basename(name).replace(/^\.+/, "").slice(0, 120);
-  return `${driveId}__${base || "recording"}`;
+  const base = path.posix.basename(name).replace(/^\.+/, "");
+  const extension = path.posix.extname(base);
+  const stem = extension ? base.slice(0, -extension.length) : base;
+  const limit = 120;
+
+  let shortened = base;
+  if (base.length > limit) {
+    const keep = Math.max(1, limit - extension.length);
+    shortened = `${stem.slice(0, keep)}${extension}`;
+  }
+
+  return `${driveId}__${shortened || "recording"}`;
 }
 
 export interface DriveSyncResult {
@@ -182,9 +212,13 @@ export interface DriveSyncResult {
 /**
  * Fetches the new files from the Drive folder into the inbox.
  *
- * A file is fetched when it is audio, has not been taken in before, and
- * its bytes have not been ingested before — the last check is what stops
- * a re-export under a second name from being fetched on every run.
+ * A file is fetched when it is audio and has not been taken in before.
+ * Whether its BYTES have been seen before is not checked here — the
+ * transport does not know what a recording is, and hashing a file to
+ * decide whether to download it would mean downloading it first. The
+ * ingest makes that judgement, once the file is here: a re-export under a
+ * second name is fetched once and then recognised by its content, so it
+ * is not fetched again.
  *
  * The fetch goes to a hidden temporary name first and is renamed into
  * place afterwards. A fetch that is interrupted therefore leaves a hidden
@@ -245,7 +279,12 @@ export async function syncDriveToInbox(): Promise<DriveSyncResult> {
       await unlink(tempPath).catch(() => {});
       // The claim is dropped so the file is fetched again next time.
       forgetIngestedFile(entry.driveId);
-      const message = error instanceof Error ? error.message : String(error);
+      // The message goes into the route's response, so it is scrubbed
+      // here — the transport does not let rclone's output leave the
+      // library carrying anything that looks like a credential.
+      const message = scrubDriveSecrets(
+        error instanceof Error ? error.message : String(error)
+      );
       result.failed.push({ driveId: entry.driveId, name: entry.name, error: message });
       continue;
     }

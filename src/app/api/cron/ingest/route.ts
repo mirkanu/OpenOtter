@@ -1,32 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { scanInbox } from "@/lib/ingest";
+import { acquireIngestLock } from "@/lib/ingest-lock";
 import { clearPartialFiles, DriveAuthError, syncDriveToInbox } from "@/lib/drive-source";
-import { isDriveConfigured } from "@/lib/drive-config";
+import {
+  driveConfigurationProblem,
+  DRIVE_ENV_VARS,
+  scrubDriveSecrets,
+} from "@/lib/drive-config";
 import { reconcilePendingJobs } from "@/lib/pending-jobs";
 
 export const dynamic = "force-dynamic";
-
-/**
- * Removes the Drive credential from a message before it is put in a
- * response.
- *
- * The error text comes from rclone, and rclone does not print credentials —
- * but the Drive credential must never reach an API response, and the cost
- * of being certain is three lines. A message that somehow carried the
- * token would be redacted rather than served.
- */
-function scrub(message: string): string {
-  let out = message;
-  for (const secret of [
-    process.env.RCLONE_CONFIG_GDRIVE_TOKEN,
-    process.env.RCLONE_CONFIG_GDRIVE_CLIENT_SECRET,
-    process.env.RCLONE_CONFIG_GDRIVE_CLIENT_ID,
-  ]) {
-    if (!secret || secret.length < 8) continue;
-    out = out.split(secret).join("[redacted]");
-  }
-  return out;
-}
 
 /**
  * The ingest route: the one place a recording enters the app without a
@@ -58,6 +41,37 @@ export async function POST(request: NextRequest) {
 
   const start = Date.now();
 
+  // The lock.
+  //
+  // The scheduler calls this route every five minutes, and a large
+  // recording can take longer than that to fetch from Drive — the
+  // four-hour one is 117 MB. Two runs over the same folder would fetch
+  // the same file twice and race each other into the same inbox path.
+  //
+  // A run that finds the lock held does nothing and says so. That is a
+  // normal outcome, not a failure: the run that holds the lock is doing
+  // the work.
+  const lock = await acquireIngestLock();
+  if (!lock) {
+    console.log("[ingest] another run holds the lock — skipping");
+    return NextResponse.json({
+      ok: true,
+      busy: true,
+      durationMs: Date.now() - start,
+    });
+  }
+
+  try {
+    return await runIngest(start);
+  } finally {
+    await lock.release();
+  }
+}
+
+/**
+ * The ingest itself, under the lock.
+ */
+async function runIngest(start: number): Promise<NextResponse> {
   // Leftovers from a transfer that was interrupted. They are hidden
   // files, so the scan ignores them; this is housekeeping, and the
   // host's disk is 88% full.
@@ -69,7 +83,29 @@ export async function POST(request: NextRequest) {
   }
 
   // --- 1. The Drive transport ---
-  const driveConfigured = isDriveConfigured();
+  //
+  // The Drive source is either working, or it is not configured, and the
+  // two are told apart.
+  //
+  //   - Not configured at all: no credential is present. That is normal —
+  //     the Drive source is off until the owner sets one up. The route
+  //     still scans the inbox and reconciles pending jobs.
+  //
+  //   - Misconfigured: a credential IS present but something is missing
+  //     or wrong — most importantly the folder pin. A remote with no
+  //     folder pinned would read the WHOLE Drive, so the transport does
+  //     not run, and the route says which variable is missing.
+  //
+  //   - Refused: the credential is there and complete, and Google turned
+  //     it down. Reported as its own thing, distinctly from "there was
+  //     nothing new": a sync that silently found nothing would leave the
+  //     owner believing their recordings were arriving when they had not
+  //     been for a week.
+  const problem = driveConfigurationProblem();
+  const credentialPresent = DRIVE_ENV_VARS.some(
+    (name) => process.env[name] && process.env[name]?.trim()
+  );
+
   let drive: {
     configured: boolean;
     listed?: number;
@@ -79,20 +115,17 @@ export async function POST(request: NextRequest) {
     failed?: Array<{ driveId: string; name: string; error: string }>;
     error?: string;
     message?: string;
-  } = { configured: driveConfigured };
+  } = { configured: problem === null };
 
-  // A revoked or expired Drive credential is reported as its own thing,
-  // distinctly from "there was nothing new". A sync that silently found
-  // nothing would leave the owner believing their recordings were
-  // arriving when they had not been for a week.
   let driveAuthFailed = false;
+  let driveMisconfigured = false;
 
-  if (driveConfigured) {
+  if (problem === null) {
     try {
       const sync = await syncDriveToInbox();
       drive = { configured: true, ...sync };
     } catch (error) {
-      const message = scrub(
+      const message = scrubDriveSecrets(
         error instanceof Error ? error.message : String(error)
       );
       console.error("[ingest] the Drive sync failed:", message);
@@ -108,6 +141,18 @@ export async function POST(request: NextRequest) {
         drive = { configured: true, error: message };
       }
     }
+  } else if (credentialPresent) {
+    // A credential is half-set-up. Say so, loudly, rather than running a
+    // transport that would read the wrong thing.
+    driveMisconfigured = true;
+    drive = {
+      configured: false,
+      error: "drive_not_configured",
+      message: problem,
+    };
+    console.error("[ingest] the Drive source is misconfigured:", problem);
+  } else {
+    drive = { configured: false, message: problem };
   }
 
   // --- 2. The inbox scan ---
@@ -143,9 +188,11 @@ export async function POST(request: NextRequest) {
     `[ingest] done in ${durationMs}ms — ${ingest.submitted} submitted, ${reconcile.reconciled} reconciled`
   );
 
+  const failed = driveAuthFailed || driveMisconfigured;
   const payload = {
-    ok: !driveAuthFailed,
+    ok: !failed,
     ...(driveAuthFailed ? { error: "drive_auth_failed" } : {}),
+    ...(driveMisconfigured ? { error: "drive_not_configured" } : {}),
     drive,
     ingest,
     reconcile,
@@ -154,6 +201,7 @@ export async function POST(request: NextRequest) {
   };
 
   // The status says the same thing the body says: a failed Drive
-  // credential is a failure, and the scheduler's log should show it.
-  return NextResponse.json(payload, { status: driveAuthFailed ? 502 : 200 });
+  // credential, or a half-configured one, is a failure, and the
+  // scheduler's log should show it.
+  return NextResponse.json(payload, { status: failed ? 502 : 200 });
 }

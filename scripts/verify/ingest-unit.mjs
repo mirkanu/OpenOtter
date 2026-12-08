@@ -46,6 +46,7 @@ function prepareTempSources() {
     "upload-paths.ts",
     "database.ts",
     "ingested-files.ts",
+    "drive-config.ts",
     "types.ts",
   ];
   for (const name of names) {
@@ -249,6 +250,103 @@ async function main() {
     "a hand-dropped file has no Drive id",
     ingestedFiles.findByLocalPath("/uploads/cccc.m4a")?.drive_id === null,
   );
+
+  // ---- The Drive source refuses to run without the folder pin ----
+  // A remote with no folder pinned reads the WHOLE Drive. The spec says
+  // the system reads one folder, so the app refuses to run the transport
+  // without the pin rather than trusting the owner's configuration.
+  const driveConfig = await import(
+    pathToFileURL(join(dir, "drive-config.ts")).href
+  );
+
+  const saved = { ...process.env };
+  const setDriveEnv = (overrides) => {
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith("RCLONE_CONFIG_GDRIVE_")) delete process.env[key];
+    }
+    for (const [key, value] of Object.entries(overrides)) {
+      process.env[key] = value;
+    }
+  };
+
+  const complete = {
+    RCLONE_CONFIG_GDRIVE_TYPE: "drive",
+    RCLONE_CONFIG_GDRIVE_CLIENT_ID: "client-id",
+    RCLONE_CONFIG_GDRIVE_CLIENT_SECRET: "client-secret",
+    RCLONE_CONFIG_GDRIVE_TOKEN: '{"refresh_token":"token"}',
+    RCLONE_CONFIG_GDRIVE_SCOPE: "drive.readonly",
+    RCLONE_CONFIG_GDRIVE_ROOT_FOLDER_ID: "folder-id",
+  };
+
+  setDriveEnv(complete);
+  expect(
+    "a complete Drive configuration is accepted",
+    driveConfig.isDriveConfigured() === true,
+    String(driveConfig.driveConfigurationProblem()),
+  );
+  expect(
+    "a complete Drive configuration has no problem to report",
+    driveConfig.driveConfigurationProblem() === null,
+    String(driveConfig.driveConfigurationProblem()),
+  );
+
+  // The pin.
+  setDriveEnv({ ...complete, RCLONE_CONFIG_GDRIVE_ROOT_FOLDER_ID: "" });
+  expect(
+    "a Drive configuration with no folder pin is refused",
+    driveConfig.isDriveConfigured() === false,
+  );
+  expect(
+    "the refusal names the missing folder pin",
+    (driveConfig.driveConfigurationProblem() ?? "").includes(
+      "RCLONE_CONFIG_GDRIVE_ROOT_FOLDER_ID"
+    ),
+    String(driveConfig.driveConfigurationProblem()),
+  );
+
+  // The scope.
+  setDriveEnv({ ...complete, RCLONE_CONFIG_GDRIVE_SCOPE: "drive" });
+  expect(
+    "a Drive configuration that can write is refused",
+    driveConfig.isDriveConfigured() === false,
+  );
+  expect(
+    "the refusal names the scope",
+    (driveConfig.driveConfigurationProblem() ?? "").includes("drive.readonly"),
+    String(driveConfig.driveConfigurationProblem()),
+  );
+
+  // The token.
+  setDriveEnv({ ...complete, RCLONE_CONFIG_GDRIVE_TOKEN: "" });
+  expect(
+    "a Drive configuration with no token is refused",
+    driveConfig.isDriveConfigured() === false,
+  );
+
+  // Nothing at all.
+  setDriveEnv({});
+  expect(
+    "no Drive configuration at all is switched off, not broken",
+    driveConfig.isDriveConfigured() === false,
+  );
+
+  // The scrub.
+  setDriveEnv(complete);
+  const scrubbed = driveConfig.scrubDriveSecrets(
+    `token=${complete.RCLONE_CONFIG_GDRIVE_TOKEN} secret=${complete.RCLONE_CONFIG_GDRIVE_CLIENT_SECRET}`
+  );
+  expect(
+    "the scrub removes the token",
+    !scrubbed.includes(complete.RCLONE_CONFIG_GDRIVE_TOKEN),
+    scrubbed,
+  );
+  expect(
+    "the scrub removes the client secret",
+    !scrubbed.includes(complete.RCLONE_CONFIG_GDRIVE_CLIENT_SECRET),
+    scrubbed,
+  );
+
+  process.env = saved;
 
   // ---- The migration is idempotent ----
   const before = db.prepare("SELECT count(*) n FROM ingested_files").get().n;

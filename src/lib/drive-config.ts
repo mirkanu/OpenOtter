@@ -52,17 +52,69 @@ export const RCLONE_BIN = process.env.RCLONE_BIN || "rclone";
 /**
  * Whether the Drive source is switched on.
  *
- * On means a token and a client id are present: without a token rclone
- * cannot authenticate, and without a client id it cannot refresh one. The
- * folder id is not required to be present to say "on" — a remote with no
- * folder pinned reads the whole Drive, which the owner's setup always
- * pins, but a missing one must not stop the app from starting.
+ * Four things have to be true, and each one is a hard requirement rather
+ * than a nicety:
+ *
+ *   - a token, without which rclone cannot authenticate;
+ *   - a client id, without which it cannot refresh the token;
+ *   - a client secret, which the refresh needs;
+ *   - the folder id, WITHOUT which the remote reads the WHOLE Drive. A
+ *     remote with no folder pinned is not "the Drive source slightly
+ *     misconfigured" — it is a remote that will fetch every audio file in
+ *     the owner's Drive. The spec says the system reads one folder, so
+ *     the app refuses to run the transport without the pin.
+ *
+ *   - and the scope must be read-only. A credential that can change the
+ *     owner's Drive is not one this app is allowed to hold.
+ *
+ * A missing variable means the Drive source is switched off, not that a
+ * placeholder credential is used.
  */
 export function isDriveConfigured(): boolean {
-  return Boolean(
-    process.env.RCLONE_CONFIG_GDRIVE_TOKEN &&
-      process.env.RCLONE_CONFIG_GDRIVE_CLIENT_ID
+  return driveConfigurationProblem() === null;
+}
+
+/**
+ * Why the Drive source cannot run, or null when it can.
+ *
+ * The reason names the variable that is missing, so the owner is told
+ * what to fix rather than being left with "the Drive did not work".
+ */
+export function driveConfigurationProblem(): string | null {
+  const missing = DRIVE_ENV_VARS.filter(
+    (name) => !process.env[name] || !process.env[name]?.trim()
   );
+  if (missing.length > 0) {
+    return `The Drive remote is not configured: ${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} not set.`;
+  }
+
+  const scope = process.env.RCLONE_CONFIG_GDRIVE_SCOPE;
+  if (scope !== DRIVE_SCOPE) {
+    return `The Drive credential's scope is '${scope ?? "unset"}', not '${DRIVE_SCOPE}'. The app only reads the Drive; it never changes anything in it.`;
+  }
+
+  return null;
+}
+
+/**
+ * Removes the Drive credential from a message.
+ *
+ * The Drive credential must never reach an API response, a log line or a
+ * page. rclone does not print credentials, but the cost of being certain
+ * is a few lines: a message that somehow carried the token is redacted
+ * rather than served.
+ */
+export function scrubDriveSecrets(message: string): string {
+  let out = message;
+  for (const secret of [
+    process.env.RCLONE_CONFIG_GDRIVE_TOKEN,
+    process.env.RCLONE_CONFIG_GDRIVE_CLIENT_SECRET,
+    process.env.RCLONE_CONFIG_GDRIVE_CLIENT_ID,
+  ]) {
+    if (!secret || secret.length < 8) continue;
+    out = out.split(secret).join("[redacted]");
+  }
+  return out;
 }
 
 /**

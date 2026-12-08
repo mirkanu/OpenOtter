@@ -1,4 +1,4 @@
-import { getDatabase } from './database';
+import { getDatabase } from "./database";
 
 /**
  * The record of what the ingest has taken in.
@@ -33,7 +33,7 @@ import { getDatabase } from './database';
  * one.
  */
 
-export type IngestStatus = 'transferring' | 'copied' | 'ingested';
+export type IngestStatus = "transferring" | "copied" | "ingested";
 
 export interface IngestedFile {
   id: number;
@@ -85,11 +85,17 @@ export function findByDriveId(driveId: string): IngestedFile | undefined {
  *
  * Used to recover a file whose ingest was interrupted: the transport's
  * claim and the inbox tell the same story, whichever one is read first.
+ *
+ * Two rows can share a path — the same bytes under two Drive ids are one
+ * file at one content-addressed path — so the oldest row wins. Which one
+ * is picked does not matter: the rows describe the same bytes.
  */
 export function findByLocalPath(localPath: string): IngestedFile | undefined {
   const db = getDatabase();
   const row = db
-    .prepare("SELECT * FROM ingested_files WHERE local_path = ? LIMIT 1")
+    .prepare(
+      "SELECT * FROM ingested_files WHERE local_path = ? ORDER BY id ASC LIMIT 1"
+    )
     .get(localPath) as IngestedFileRow | undefined;
   return toIngestedFile(row);
 }
@@ -139,6 +145,11 @@ export function hasIngestedSha256(sha256: string): boolean {
  *
  * The conflict target carries the partial index's WHERE clause, because
  * that is how SQLite matches a conflict to a partial unique index.
+ *
+ * A row that has already been INGESTED is never downgraded. The claim
+ * only ever moves a file forwards — from "fetching" to "fetched" — and
+ * erasing the hash of a recording that has already been transcribed would
+ * lose the record that says so.
  */
 export function recordTransferring(file: {
   driveId: string;
@@ -155,9 +166,18 @@ export function recordTransferring(file: {
        source_path = excluded.source_path,
        local_path  = excluded.local_path,
        filename    = excluded.filename,
-       status      = 'transferring',
-       sha256      = NULL,
-       ingested_at = NULL,
+       status      = CASE
+                       WHEN ingested_files.status = 'ingested' THEN 'ingested'
+                       ELSE 'transferring'
+                     END,
+       sha256      = CASE
+                       WHEN ingested_files.status = 'ingested' THEN ingested_files.sha256
+                       ELSE NULL
+                     END,
+       ingested_at = CASE
+                       WHEN ingested_files.status = 'ingested' THEN ingested_files.ingested_at
+                       ELSE NULL
+                     END,
        updated_at  = datetime('now')`
   ).run(file.driveId, file.sourcePath, file.localPath, file.filename);
 }
@@ -195,6 +215,11 @@ export function markIngested(id: number, sha256: string, localPath: string): voi
 /**
  * Records a file that reached the inbox without a transport claim — a file
  * dropped there by hand, say.
+ *
+ * A file whose bytes are already recorded is not recorded again. The hash
+ * is not unique — two Drive files can hold the same bytes, and both rows
+ * are wanted as the proof that each was seen — but a hand-dropped copy of
+ * known bytes adds nothing but rows.
  */
 export function recordIngestedFile(file: {
   sha256: string;
@@ -203,6 +228,13 @@ export function recordIngestedFile(file: {
   sourcePath?: string | null;
 }): void {
   const db = getDatabase();
+  const known = db
+    .prepare(
+      "SELECT 1 AS seen FROM ingested_files WHERE sha256 = ? AND status = 'ingested' LIMIT 1"
+    )
+    .get(file.sha256);
+  if (known) return;
+
   db.prepare(
     `INSERT INTO ingested_files
        (drive_id, sha256, source_path, local_path, filename, status, ingested_at, created_at, updated_at)
@@ -219,4 +251,16 @@ export function recordIngestedFile(file: {
 export function forgetIngestedFile(driveId: string): void {
   const db = getDatabase();
   db.prepare("DELETE FROM ingested_files WHERE drive_id = ?").run(driveId);
+}
+
+/**
+ * Drops a row by its id.
+ *
+ * Used when a file cannot be put back where it was found and the claim on
+ * it must go, so that the transport fetches it again rather than the
+ * recording being lost.
+ */
+export function deleteIngestedFile(id: number): void {
+  const db = getDatabase();
+  db.prepare("DELETE FROM ingested_files WHERE id = ?").run(id);
 }

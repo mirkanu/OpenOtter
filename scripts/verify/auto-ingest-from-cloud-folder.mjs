@@ -96,6 +96,40 @@ async function main() {
   });
   expect("storing the AssemblyAI key succeeds", cred.status === 200, `status=${cred.status}`);
 
+  // ---- A run that finds the lock held does nothing ----
+  // The scheduler calls the route every five minutes and a large fetch can
+  // take longer than that, so two runs must not overlap.
+  const lockPath = join(INBOX, ".ingest.lock");
+  writeFileSync(lockPath, "99999 2026-12-08T12:00:00.000Z\n");
+  const busy = await fetch(`${BASE_URL}/api/cron/ingest`, {
+    method: "POST",
+    headers: { "x-cron-secret": CRON_SECRET },
+  });
+  expect("a call that finds the lock held succeeds", busy.status === 200, `status=${busy.status}`);
+  const busyBody = await busy.json();
+  expect(
+    "a call that finds the lock held says so",
+    busyBody.busy === true,
+    JSON.stringify(busyBody).slice(0, 200),
+  );
+  expect(
+    "a call that finds the lock held does no work",
+    busyBody.drive === undefined && busyBody.ingest === undefined,
+    JSON.stringify(busyBody).slice(0, 200),
+  );
+  rmSync(lockPath, { force: true });
+
+  // The lock is released when the run is done, so the next call works.
+  const afterLock = await fetch(`${BASE_URL}/api/cron/ingest`, {
+    method: "POST",
+    headers: { "x-cron-secret": CRON_SECRET },
+  });
+  expect("the next call runs once the lock is free", afterLock.status === 200, `status=${afterLock.status}`);
+  expect(
+    "the lock is released when the run is done",
+    !existsSync(lockPath),
+  );
+
   // ---- The Drive transport ----
   // A stub Drive folder holding three things: a recording, a second
   // recording, and the metadata sidecar the recording app writes beside a
@@ -110,6 +144,12 @@ async function main() {
   writeFileSync(join(driveDir, "First recording.m4a"), Buffer.from("first-recording-bytes"));
   writeFileSync(join(driveDir, "Second recording.m4a"), Buffer.from("second-recording-bytes"));
   writeFileSync(join(driveDir, "First recording.m4a.json"), Buffer.from('{"duration":42}'));
+  // A name with the characters a shell would mangle: spaces, parentheses
+  // and an ampersand.
+  writeFileSync(
+    join(driveDir, "Interview (final) & notes.m4a"),
+    Buffer.from("interview-recording-bytes")
+  );
 
   const callsLog = join(WORK, "rclone-calls.log");
   rmSync(callsLog, { force: true });
@@ -139,8 +179,8 @@ async function main() {
     `transferred=${JSON.stringify(transferred)}`,
   );
   expect(
-    "both recordings are transferred",
-    transferred.length === 2,
+    "every recording is transferred",
+    transferred.length === 3,
     `transferred=${JSON.stringify(transferred)}`,
   );
   expect(
@@ -152,14 +192,14 @@ async function main() {
   // ---- The recording is transcribed once ----
   const submits = submitCalls();
   expect(
-    "exactly two transcriptions were submitted",
-    submits.length - beforeSubmit === 2,
+    "exactly three transcriptions were submitted",
+    submits.length - beforeSubmit === 3,
     `submits=${submits.length - beforeSubmit}`,
   );
 
   // ---- The pending job references the file on disk ----
   const pending = db.prepare("SELECT job_id, filename, filepath FROM pending_jobs").all();
-  expect("a pending job was recorded", pending.length === 2, `rows=${pending.length}`);
+  expect("a pending job was recorded", pending.length === 3, `rows=${pending.length}`);
   for (const row of pending) {
     expect(
       `the pending job for ${row.filename} points at a file that exists`,
@@ -179,7 +219,7 @@ async function main() {
       "SELECT drive_id, sha256, source_path, filename, status FROM ingested_files ORDER BY filename"
     )
     .all();
-  expect("two files were recorded", rows.length === 2, `rows=${rows.length}`);
+  expect("three files were recorded", rows.length === 3, `rows=${rows.length}`);
   expect(
     "every recorded file has a Drive id",
     rows.every((r) => typeof r.drive_id === "string" && r.drive_id.length > 0),
@@ -300,16 +340,16 @@ async function main() {
   const completeBody = await complete.json();
   expect(
     "the reconcile pass completes the ingested recordings",
-    completeBody.reconcile?.reconciled === 2,
+    completeBody.reconcile?.reconciled === 3,
     `reconciled=${completeBody.reconcile?.reconciled}`,
   );
 
   const recordings = db
     .prepare("SELECT filename, status, filepath FROM recordings ORDER BY filename")
     .all();
-  expect("two recordings were stored", recordings.length === 2, `rows=${recordings.length}`);
+  expect("three recordings were stored", recordings.length === 3, `rows=${recordings.length}`);
   expect(
-    "both recordings are complete",
+    "every recording is complete",
     recordings.every((r) => r.status === "completed"),
     JSON.stringify(recordings),
   );
@@ -322,7 +362,7 @@ async function main() {
 
   expect(
     "the transcript email was sent for the ingested recordings",
-    emails().length - beforeEmail === 2,
+    emails().length - beforeEmail === 3,
     `emails=${emails().length - beforeEmail}`,
   );
 
@@ -331,7 +371,7 @@ async function main() {
   const listRecords = Array.isArray(list) ? list : list.recordings ?? [];
   expect(
     "the ingested recordings are in the recordings list",
-    listRecords.filter((r) => r.filename?.endsWith("recording.m4a")).length === 2,
+    listRecords.filter((r) => r.filename?.endsWith(".m4a")).length === 3,
     `count=${listRecords.length}`,
   );
 
@@ -409,9 +449,113 @@ async function main() {
     JSON.stringify(calls.find((c) => c[0] === "lsjson") ?? []),
   );
 
+  // A name a shell would mangle is fetched intact.
+  const ampersand = copyCalls.find((c) =>
+    String(c[1]).includes("&") && String(c[1]).includes("(")
+  );
+  expect(
+    "a name with spaces, parentheses and an ampersand is transferred intact",
+    Boolean(ampersand) && String(ampersand[1]).includes("Interview (final) & notes.m4a"),
+    JSON.stringify(ampersand ?? []),
+  );
+  expect(
+    "the recording with the awkward name was transcribed",
+    submitCalls().length > 0 &&
+      readFileSync(callsLog, "utf8").includes("Interview (final) & notes.m4a"),
+  );
+
+  // ---- The route's own response never carries the credential ----
+  // The per-file errors from the transport live in this body, so this is
+  // where a leaked credential would show.
+  const routeBody = await (
+    await fetch(`${BASE_URL}/api/cron/ingest`, {
+      method: "POST",
+      headers: { "x-cron-secret": CRON_SECRET },
+    })
+  ).text();
+  expect(
+    "the ingest route's response never carries a Drive credential",
+    !/RCLONE_CONFIG_GDRIVE|verify-client-secret|"refresh_token"/i.test(routeBody),
+    routeBody.slice(0, 300),
+  );
+
   // ---- The inbox is empty once everything has been taken in ----
   const left = existsSync(INBOX) ? readdirSync(INBOX).filter((n) => !n.startsWith(".")) : [];
   expect("the inbox holds no unprocessed files", left.length === 0, `left=${JSON.stringify(left)}`);
+
+  // ---- A failed SUBMISSION does not lose the recording ----
+  // The service can be unreachable at the moment the file is handed over.
+  // The file must go back where it was found, so the next run tries
+  // again — it must not be left as an orphan in the upload directory with
+  // nothing pointing at it.
+  writeFileSync(
+    join(driveDir, "Unreachable recording.m4a"),
+    readFileSync(join(WORK, "unreachable.bin"))
+  );
+
+  const beforeUnreachable = submitCalls().length;
+  const unreachable = await fetch(`${BASE_URL}/api/cron/ingest`, {
+    method: "POST",
+    headers: { "x-cron-secret": CRON_SECRET },
+  });
+  expect("the run with the failed submission succeeds", unreachable.status === 200, `status=${unreachable.status}`);
+  const unreachableBody = await unreachable.json();
+  expect(
+    "the failed submission is reported as an error",
+    unreachableBody.ingest?.errors?.length === 1,
+    JSON.stringify(unreachableBody.ingest?.errors),
+  );
+
+  const inboxAfterFailure = existsSync(INBOX) ? readdirSync(INBOX) : [];
+  expect(
+    "the file whose submission failed is back in the inbox",
+    inboxAfterFailure.some((n) => n.includes("Unreachable recording.m4a")),
+    `inbox=${JSON.stringify(inboxAfterFailure)}`,
+  );
+  expect(
+    "the file whose submission failed is not left in the upload directory",
+    !existsSync(join(UPLOADS, "unreachable-recording-bytes.m4a")) &&
+      !readdirSync(UPLOADS).some((n) => n.includes("unreachable")),
+    `uploads=${JSON.stringify(readdirSync(UPLOADS))}`,
+  );
+
+  const unreachableRow = db
+    .prepare(
+      "SELECT status, sha256 FROM ingested_files WHERE filename = 'Unreachable recording.m4a'"
+    )
+    .get();
+  expect(
+    "the row says the file is waiting to be transcribed",
+    unreachableRow?.status === "copied",
+    JSON.stringify(unreachableRow),
+  );
+  expect(
+    "the row does not claim the file has been transcribed",
+    unreachableRow?.sha256 === null,
+    JSON.stringify(unreachableRow),
+  );
+
+  // The next run picks it up again, and this time it works.
+  const retry = await fetch(`${BASE_URL}/api/cron/ingest`, {
+    method: "POST",
+    headers: { "x-cron-secret": CRON_SECRET },
+  });
+  expect("the retry succeeds", retry.status === 200, `status=${retry.status}`);
+  expect(
+    "the retry submits the recording",
+    submitCalls().length === beforeUnreachable + 2,
+    `submits=${submitCalls().length - beforeUnreachable}`,
+  );
+  const retriedRow = db
+    .prepare(
+      "SELECT status FROM ingested_files WHERE filename = 'Unreachable recording.m4a'"
+    )
+    .get();
+  expect(
+    "the retry marks the recording as ingested",
+    retriedRow?.status === "ingested",
+    JSON.stringify(retriedRow),
+  );
 
   // ---- A failed transcription sends no email and shows the failure ----
   // A recording whose transcription fails must not be emailed, and the
@@ -422,7 +566,6 @@ async function main() {
     readFileSync(join(WORK, "broken.bin"))
   );
 
-  const beforeBroken = emails().length;
   const broken = await fetch(`${BASE_URL}/api/cron/ingest`, {
     method: "POST",
     headers: { "x-cron-secret": CRON_SECRET },
@@ -441,7 +584,7 @@ async function main() {
   const brokenBody = await brokenRun.json();
   expect(
     "the failed transcription is reconciled, not left hanging",
-    brokenBody.reconcile?.reconciled === 1,
+    brokenBody.reconcile?.reconciled >= 1,
     `reconciled=${brokenBody.reconcile?.reconciled}`,
   );
 
@@ -454,10 +597,15 @@ async function main() {
     brokenRow?.status === "error",
     JSON.stringify(brokenRow),
   );
+  // The email is counted for THIS recording: other recordings may have
+  // been emailed in the same pass.
+  const brokenEmails = emails().filter((e) =>
+    JSON.stringify(e.body ?? {}).includes("Broken recording")
+  );
   expect(
     "the failed transcription sends no email",
-    emails().length === beforeBroken,
-    `emails=${emails().length - beforeBroken}`,
+    brokenEmails.length === 0,
+    `emails=${brokenEmails.length}`,
   );
 
   // ---- A revoked Drive credential is told apart from "nothing new" ----

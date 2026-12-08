@@ -10,8 +10,10 @@ import { getDatabase } from "./database";
 import { INGEST_INBOX_DIR, UPLOAD_DIR } from "./upload-paths";
 import { audioExtension, isSupportedAudioFilename } from "./audio-formats";
 import {
+  deleteIngestedFile,
   findByDriveId,
   findByLocalPath,
+  markCopied,
   markIngested,
   recordIngestedFile,
 } from "./ingested-files";
@@ -277,13 +279,45 @@ export async function ingestFile(
   const extension = audioExtension(name) || ".m4a";
   const destination = path.join(UPLOAD_DIR, `${sha256}${extension}`);
 
+  // The row, found BEFORE the file moves: after the move the inbox path
+  // is gone, and this is how the row is found.
+  const row = findByLocalPath(source) ?? rowForDriveId(name);
+  // The name the owner gave the file, not the transport's inbox name.
+  const displayName = row?.filename ?? originalNameFromInboxName(name);
+
   // The file is moved into UPLOAD_DIR, where the recording will live and
   // where the retention cleanup knows to look.
   await moveFile(source, destination);
 
-  const row = findByLocalPath(source) ?? rowForDriveId(name);
-  // The name the owner gave the file, not the transport's inbox name.
-  const displayName = row?.filename ?? originalNameFromInboxName(name);
+  // Submit the transcription.
+  //
+  // If this fails, the file goes BACK to the inbox. A failed submit must
+  // not lose the recording: the transport's row already says the file has
+  // been taken in, so the transport would not fetch it again, and a file
+  // left in UPLOAD_DIR with no pending job is an orphan the retention
+  // sweep would eventually delete. Back in the inbox, the next run tries
+  // again.
+  let jobId: string;
+  try {
+    jobId = await submitTranscription(destination);
+  } catch (error) {
+    const restored = await moveFile(destination, source).then(
+      () => true,
+      () => false
+    );
+    if (row) {
+      if (restored) {
+        // The file is back where the scan will find it. The row says the
+        // file has arrived and is waiting to be transcribed.
+        markCopied(row.id, source, displayName);
+      } else {
+        // The file could not go back. Drop the claim, so the transport
+        // fetches it again from Drive rather than losing it.
+        deleteIngestedFile(row.id);
+      }
+    }
+    throw error;
+  }
 
   // The date the recording was made, from the file's own metadata when it
   // carries one. Never worth failing an ingest over.
@@ -294,8 +328,6 @@ export async function ingestFile(
   } catch {
     recordedAt = null;
   }
-
-  const jobId = await submitTranscription(destination);
 
   recordPendingJob(jobId, displayName, destination, undefined, recordedAt);
 

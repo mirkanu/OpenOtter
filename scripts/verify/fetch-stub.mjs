@@ -45,6 +45,28 @@ const errorHashes = new Set(
     .filter(Boolean)
 );
 
+/**
+ * The hashes of the files whose SUBMISSION should fail once.
+ *
+ * STUB_SUBMIT_FAIL_ONCE_SHA256 names the bytes of a file whose first
+ * submission is refused by the service. The submission itself fails —
+ * not the transcription — so the test can prove that a file whose
+ * submission failed goes back where it was found, and is picked up again
+ * on the next run.
+ *
+ * It fails once, not always: the second attempt succeeds, which is what
+ * makes the retry testable.
+ */
+const submitFailOnceHashes = new Set(
+  (process.env.STUB_SUBMIT_FAIL_ONCE_SHA256 ?? "")
+    .split(",")
+    .map((h) => h.trim())
+    .filter(Boolean)
+);
+
+/** The hashes whose submission has already been refused once. */
+const submitFailedAlready = new Set();
+
 function record(entry) {
   if (!LOG) return;
   try {
@@ -173,6 +195,18 @@ globalThis.fetch = async function stubbedFetch(input, init) {
     // no email and shows the failure on the recording.
     if (errorHashes.has(hash)) {
       id = `stub-error-transcript-${hash.slice(0, 8)}`;
+    }
+
+    // A file whose bytes are listed in STUB_SUBMIT_FAIL_ONCE_SHA256 has its
+    // SUBMISSION refused — once. This is the case where the service is
+    // unreachable at the moment the file is handed over, and the file must
+    // not be lost.
+    if (submitFailOnceHashes.has(hash) && !submitFailedAlready.has(hash)) {
+      submitFailedAlready.add(hash);
+      return json(
+        { error: "stubbed submission failure: the service is unavailable" },
+        503
+      );
     }
 
     return json({ id, status: "queued", utterances: [] }, 200);

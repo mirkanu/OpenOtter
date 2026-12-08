@@ -54,6 +54,11 @@ mkdir -p "$WORK/uploads" "$WORK/inbox" "$DRIVE_DIR"
 printf 'broken-recording-bytes' >"$WORK/broken.bin"
 BROKEN_SHA="$(sha256sum "$WORK/broken.bin" | cut -d' ' -f1)"
 
+# And one recording whose SUBMISSION is refused once, to prove that a
+# failed submission does not lose the file.
+printf 'unreachable-recording-bytes' >"$WORK/unreachable.bin"
+UNREACHABLE_SHA="$(sha256sum "$WORK/unreachable.bin" | cut -d' ' -f1)"
+
 echo "verify-auto-ingest-from-cloud-folder: work dir $WORK"
 
 echo "--- static checks ---"
@@ -123,6 +128,38 @@ else
   fail "the transport lists before it copies"
 fi
 
+# The Drive source refuses to run without the folder pin. A remote with
+# no folder pinned reads the WHOLE Drive, and the spec says the system
+# reads one folder.
+if grep -q "RCLONE_CONFIG_GDRIVE_ROOT_FOLDER_ID" src/lib/drive-config.ts; then
+  pass "the Drive configuration requires the folder pin"
+else
+  fail "the Drive configuration requires the folder pin"
+fi
+
+# The scope has to be read-only, and the code has to check it rather than
+# trust the owner to have set it.
+if grep -q "drive.readonly" src/lib/drive-config.ts; then
+  pass "the Drive scope is read-only"
+else
+  fail "the Drive scope is read-only"
+fi
+
+# A half-configured Drive is reported, not silently ignored.
+if grep -q "drive_not_configured" src/app/api/cron/ingest/route.ts; then
+  pass "a misconfigured Drive source is reported distinctly"
+else
+  fail "a misconfigured Drive source is reported distinctly"
+fi
+
+# Two runs must not overlap: the scheduler calls the route every five
+# minutes and a large fetch takes longer than that.
+if grep -q "acquireIngestLock" src/app/api/cron/ingest/route.ts; then
+  pass "the ingest route takes a lock, so two runs cannot overlap"
+else
+  fail "the ingest route takes a lock, so two runs cannot overlap"
+fi
+
 # The ingest route is gated by the same secret as the cleanup route.
 if grep -q 'x-cron-secret' src/app/api/cron/ingest/route.ts; then
   pass "the ingest route is gated by the cron secret"
@@ -173,6 +210,7 @@ RCLONE_CONFIG_GDRIVE_ROOT_FOLDER_ID="verify-folder-id" \
 STUB_DRIVE_DIR="$DRIVE_DIR" \
 STUB_RCLONE_CALLS="$RCLONE_LOG" \
 STUB_ERROR_SHA256="$BROKEN_SHA" \
+STUB_SUBMIT_FAIL_ONCE_SHA256="$UNREACHABLE_SHA" \
 NODE_OPTIONS="--import $PWD/scripts/verify/fetch-stub.mjs" \
   node_modules/.bin/next dev -H 127.0.0.1 -p "$PORT" >"$WORK/server.log" 2>&1 &
 SERVER_PID=$!
