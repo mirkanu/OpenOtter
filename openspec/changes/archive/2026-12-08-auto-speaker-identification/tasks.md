@@ -37,3 +37,32 @@
 
 - [x] 7.1 Write `scripts/verify/verify-auto-speaker-identification.sh` following the pattern of the existing verifiers, covering the settings round-trip, the single-speaker guard, the manual-over-automatic precedence and the request payload, and verify it passes
 - [x] 7.2 Document the known-speaker list, what identification does and does not do, and its per-hour cost in `README.md`, and verify the documented steps match the settings screen
+
+## 8. Live production verification (2026-12-08)
+
+Deployed to production (build `cV1-vKawDTC9avBSkQbeA`, built on the dev box and
+transferred; `master` is `12ae390`), then verified against the live app and
+the live AssemblyAI credential:
+
+- The migration ran on the production database: `auto_speaker_names_json` and
+  `assemblyai_transcript_id` are both present on `recordings`.
+- `GET /api/settings` reports `known_speakers`, `speaker_identification_mode`,
+  `speaker_identification_enabled` and `speaker_identification_active`, and
+  the known-speaker list does **not** appear among the credentials.
+- The known-speaker list was seeded with the five names the owner had already
+  typed by hand across the existing recordings (`Manuel`, `Colm`, `Brendan`,
+  `Giovana`, `Greg Doddridge`) and identification was switched on.
+- All **22** production recordings with more than one speaker were named
+  through the app's own endpoint. Each call recovered the AssemblyAI transcript
+  id from the stored utterances, so no audio was transcribed again. The seven
+  single-speaker recordings were left anonymous and cost nothing.
+- Where the owner had already renamed a speaker by hand, the manual name is
+  what the transcript shows — for example the recording with the manual
+  `Colm` / `Manuel` / `Brendan` / `IGNORE` map also received automatic names,
+  and the manual map still wins, `IGNORE` included.
+- The manual-over-automatic precedence was checked in the served page as well
+  as in the database: a recording whose manual map says `Manuel` shows
+  `Manuel`, not the automatic `Giovana` the service assigned to the same label.
+
+The add-on cost of the whole run was **$0.44** ($0.02 per audio hour,
+charged only on the recordings with more than one speaker).
