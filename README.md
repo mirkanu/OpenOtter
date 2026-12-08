@@ -9,6 +9,7 @@ Otter.ai costs £20/month. This costs pennies. OpenOtter is a mobile-first web a
 ## Features
 
 - Upload MP3, WAV, or M4A files directly from iPhone (Safari-compatible file picker)
+- Drive ingest — put a recording in a Google Drive folder and it is transcribed and emailed without a browser, with no upload size limit
 - Speaker diarization — transcript shows who said what, not just a wall of text
 - Automatic speaker naming — AssemblyAI names the speakers of each transcript against a list you keep, and your own renames still win
 - Transcript emails — a finished transcript arrives in your inbox, with the whole thing and a link back to the app
@@ -182,6 +183,97 @@ Two things worth knowing:
   labelled arbitrarily. That is why your manual rename remains the correction.
 
 Clearing the list turns the feature off and restores the anonymous labels.
+
+## Recording without touching the browser
+
+The app can pick up recordings on its own. Put the audio file in a Google
+Drive folder, and the app finds it, transcribes it, and emails you the
+transcript — no phone, no browser, no upload.
+
+This matters for long recordings. The app's own public address goes through
+Cloudflare, which rejects a request body over 100 MB. A four-hour recording
+is about 117 MB, so it can never be uploaded through the app. The Drive route
+never passes through the edge: the app fetches the file from Drive directly
+onto the server, so its size does not matter.
+
+### How it works
+
+```
+Google Drive folder  →  server inbox  →  transcription  →  transcript + email
+```
+
+1. Every few minutes a scheduler calls the ingest route on the server
+   itself.
+2. The route lists the Drive folder and copies anything new into a watched
+   inbox directory on the server.
+3. The inbox is scanned: audio files are transcribed, everything else is left
+   alone.
+4. When a transcript finishes, it is stored, listed and emailed — the same
+   path an uploaded recording takes.
+
+### Setting it up
+
+**1. A Google Cloud project and a Drive API credential.** Create a project,
+enable the Drive API, and create an OAuth client of type *Desktop app*. The
+credential needs the `drive.readonly` scope — it can read your files and
+cannot change anything in your Drive.
+
+Set the consent screen to **In production** (or use a personal-mode
+project). A refresh token issued to an app in *testing* mode expires after
+seven days, and a recording that silently stops arriving is worse than one
+that never arrives.
+
+**2. The environment variables.** They go in the server's environment file
+next to `CRON_SECRET` — never in the database, never in the settings screen,
+and never in an rclone configuration file:
+
+```
+RCLONE_CONFIG_GDRIVE_TYPE=drive
+RCLONE_CONFIG_GDRIVE_CLIENT_ID=<the client id>
+RCLONE_CONFIG_GDRIVE_CLIENT_SECRET=<the client secret>
+RCLONE_CONFIG_GDRIVE_TOKEN=<the refresh token, as JSON>
+RCLONE_CONFIG_GDRIVE_SCOPE=drive.readonly
+RCLONE_CONFIG_GDRIVE_ROOT_FOLDER_ID=<the folder's id>
+```
+
+`RCLONE_CONFIG_GDRIVE_ROOT_FOLDER_ID` pins the remote to one folder: the app
+reads that folder and nothing else. The token is the one piece that has to
+be produced by hand — rclone's own token command is the usual way:
+
+```sh
+rclone config
+# name: gdrive, type: drive, scope: drive.readonly
+# then: rclone config reconnect gdrive: --drive-root-folder-id <folder id>
+```
+
+Take the token rclone prints and put it in `RCLONE_CONFIG_GDRIVE_TOKEN`.
+
+**3. The scheduler entry.** The ingest runs on a short interval — every five
+minutes — so a recording finishes in minutes rather than at the next daily
+cleanup. See [CRON_DOC.md](CRON_DOC.md) for the crontab entry.
+
+### What it costs
+
+Transcription costs exactly what it costs for an upload: AssemblyAI charges
+per audio hour, and the Drive route buys no extra service calls. A file that
+arrives twice is transcribed once.
+
+### Things worth knowing
+
+- **The credential never reaches the browser.** It lives in the server's
+  environment. It is not in the settings screen, not in the database, and not
+  in any API response.
+- **The app cannot write to your Drive.** The scope is `drive.readonly`.
+- **A file that is not audio is ignored.** The recording app writes a small
+  metadata file beside each recording, and that file is skipped rather than
+  failed.
+- **The same recording is transcribed once**, however many times it arrives.
+  The authority is the file's contents, not its name: export the same
+  recording twice, under two different names, and it is still one
+  transcription and one email.
+- **Nothing is downloaded that has already been taken in.** Each run lists
+  the folder first and fetches only what is new, so a folder of fifty
+  recordings does not cost fifty downloads every five minutes.
 
 ## Roadmap
 

@@ -26,6 +26,9 @@ const LOG = process.env.OPENOTTER_STUB_LOG ?? "";
 
 const originalFetch = globalThis.fetch;
 
+/** How many transcriptions have been submitted in this process. */
+let submitCounter = 0;
+
 function record(entry) {
   if (!LOG) return;
   try {
@@ -82,6 +85,18 @@ globalThis.fetch = async function stubbedFetch(input, init) {
     );
   }
 
+  // ---- AssemblyAI: the audio file is uploaded ----
+  // The SDK uploads a LOCAL FILE before it submits the transcript, so this
+  // endpoint is reached first. Without it, a submit would try to reach the
+  // real AssemblyAI with a made-up key.
+  if (url === "https://api.assemblyai.com/v2/upload" && method === "POST") {
+    record({ kind: "assemblyai-upload", method, url });
+    return json(
+      { upload_url: "https://cdn.assemblyai.com/upload/stub-audio.bin" },
+      200
+    );
+  }
+
   // ---- AssemblyAI: a new transcription is submitted ----
   // The after-the-fact naming must NOT submit a transcription, so the stub
   // records one if it ever happens.
@@ -90,10 +105,11 @@ globalThis.fetch = async function stubbedFetch(input, init) {
     method === "POST"
   ) {
     record({ kind: "assemblyai-submit", method, url });
-    return json(
-      { id: "stub-submitted-transcript", status: "queued", utterances: [] },
-      200
-    );
+    // A DIFFERENT id for every submission: the pending-jobs table is keyed
+    // by the job id, so two recordings that share one id would collide and
+    // the second would overwrite the first.
+    const id = `stub-submitted-transcript-${++submitCounter}`;
+    return json({ id, status: "queued", utterances: [] }, 200);
   }
 
   // ---- AssemblyAI: the transcript list ----

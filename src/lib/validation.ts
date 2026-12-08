@@ -4,6 +4,8 @@
  * because they run in the browser.
  */
 
+import { SUPPORTED_AUDIO_EXTENSIONS } from './audio-formats';
+
 /**
  * Validate audio file MIME type only (size is checked separately in AudioUploader)
  * @param file - File object from file input
@@ -21,8 +23,11 @@ export function isValidAudioFile(file: File): boolean {
     'video/mp4',      // Some iOS m4a files are misidentified as video/mp4
   ];
 
-  const validExtensions = ['.mp3', '.wav', '.m4a', '.aac', '.mp4'];
-  const hasValidExtension = validExtensions.some(ext =>
+  // The extension list is the SHARED one (src/lib/audio-formats.ts), so the
+  // browser's file picker and the server's ingest scan agree on what counts
+  // as audio. A format the browser accepts but the ingest rejects would be
+  // a format the owner believes works and does not.
+  const hasValidExtension = SUPPORTED_AUDIO_EXTENSIONS.some(ext =>
     file.name.toLowerCase().endsWith(ext)
   );
 
