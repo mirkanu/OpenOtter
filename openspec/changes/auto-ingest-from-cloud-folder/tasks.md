@@ -1,0 +1,42 @@
+# Tasks
+
+## 1. Inbox and ingest table
+
+- [ ] 1.1 Add the watched inbox directory to `src/lib/upload-paths.ts`, defaulting it to a path beside `UPLOAD_DIR`, and verify the resolved path is used by the ingest scan
+- [ ] 1.2 Add a table recording each ingested file's Drive id, its SHA-256, its source path and its ingest time, created idempotently alongside the other migrations in `src/lib/database.ts`, and verify it exists after the migration runs twice
+- [ ] 1.3 Add lookups for "has this Drive id already been ingested" and "have these bytes already been ingested", and verify a known id and a known hash read back as ingested and an unknown one does not
+- [ ] 1.4 Add the environment-variable names the Drive remote needs, with no default that points at a real credential, and verify the app starts with none of them set
+
+## 2. Ingest core
+
+- [ ] 2.1 Implement the inbox scan in `src/lib/ingest.ts`: list the watched directory, accept only the supported audio formats, and ignore everything else, and verify a non-audio file in the inbox is not submitted
+- [ ] 2.2 Compute the SHA-256 of each candidate file, skip files whose bytes have already been ingested, and verify the same bytes placed in the inbox twice are submitted once
+- [ ] 2.3 Write the file into `UPLOAD_DIR` under its content hash, submit it to AssemblyAI through `submitTranscription`, and record the pending job through `recordPendingJob`, and verify the pending job references the file on disk
+- [ ] 2.4 Verify a recording that arrives twice under two different names is submitted once and produces one recordings row
+
+## 3. Google Drive source
+
+- [ ] 3.1 Create the Google Cloud project for this app, enable the Drive API, and create a desktop-type OAuth client requesting `drive.readonly` — verified by the client id and secret being present in the project's console
+- [ ] 3.2 Set the OAuth consent screen's publishing status to In production (or use a personal-mode project), and verify the app's own status page shows it as production rather than testing
+- [ ] 3.3 Obtain a refresh token for that client and scope the remote to the VRP export folder via `root_folder_id`, and verify `rclone lsjson gdrive:<folder>` lists the owner's files and only that folder
+- [ ] 3.4 Define the remote on the production host entirely through `RCLONE_CONFIG_GDRIVE_*` environment variables in `/home/services/.env.production`, and verify no credential appears in `rclone.conf`, in the database or in any API response
+- [ ] 3.5 List the Drive folder from the ingest with `rclone lsjson`, keep only the supported audio extensions, and verify the metadata file VRP writes beside a recording is not listed as a candidate
+- [ ] 3.6 Skip every file whose Drive id is already recorded as ingested, and verify a second run over an unchanged folder transfers nothing
+- [ ] 3.7 Copy each new file into the watched inbox with `rclone copyto`, passing the paths as argv rather than through a shell, and verify a file whose name contains spaces, parentheses and an ampersand is transferred correctly
+- [ ] 3.8 Pass `--drive-acknowledge-abuse` on the transfer, and verify the flag is accepted by the installed rclone
+- [ ] 3.9 Record the Drive id, the SHA-256 and the source path for each ingested file, and verify the mapping is readable afterwards
+- [ ] 3.10 Verify a recording too large to upload through the app's own public address — the 4-hour recording in the production database is 117.5 MB — is carried by the Drive route and ingested, since it never passes through the edge
+- [ ] 3.11 Verify the Drive credential is read-only: no file in the owner's Drive is created, changed or deleted by a full ingest cycle
+
+## 4. Scheduler and completion
+
+- [ ] 4.1 Add the ingest route gated by the existing cron secret, following the pattern of `/api/cron/cleanup`, and verify an unauthenticated call is refused and an authenticated call reports what it processed
+- [ ] 4.2 Add the crontab entry that calls the ingest route on the short interval, following the existing cleanup entry, and verify the route is reached
+- [ ] 4.3 Verify an ingested recording completes without a browser: its transcript is stored, it appears in the recordings list, and its transcript email is sent — and verify it completes in minutes rather than at the next daily cleanup
+- [ ] 4.4 Verify a failed ingested transcription sends no email and shows the failure on the recording
+- [ ] 4.5 Verify an authentication failure against Drive is reported distinctly from "no new files", so a revoked refresh token is visible rather than silent
+
+## 5. Verification
+
+- [ ] 5.1 Write `scripts/verify/verify-auto-ingest-from-cloud-folder.sh` following the pattern of the existing verifiers, covering the inbox scan, the hash de-duplication, the format filter and the ingest route's authentication, and verify it passes
+- [ ] 5.2 Document the ingest path, the Drive remote's environment variables, the folder it reads, and the scheduler entry in `README.md` and `CRON_DOC.md`, and verify the documented commands match what the scripts run
