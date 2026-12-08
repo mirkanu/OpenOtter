@@ -252,6 +252,17 @@ Take the token rclone prints and put it in `RCLONE_CONFIG_GDRIVE_TOKEN`.
 minutes — so a recording finishes in minutes rather than at the next daily
 cleanup. See [CRON_DOC.md](CRON_DOC.md) for the crontab entry.
 
+**4. Check it.** On the production host:
+
+```sh
+bash scripts/check-drive-remote.sh
+```
+
+It answers whether the remote is defined by the environment alone, whether
+the credential reads and is scoped to reading only, whether it is pinned to
+one folder, and whether rclone wrote anything to disk while it worked. It
+changes nothing.
+
 ### What it costs
 
 Transcription costs exactly what it costs for an upload: AssemblyAI charges
