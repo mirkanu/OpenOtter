@@ -96,26 +96,46 @@ async function main() {
   });
   expect("storing the AssemblyAI key succeeds", cred.status === 200, `status=${cred.status}`);
 
+  // ---- The inbox is the app's own directory ----
+  // The verifier does NOT create it: the app has to. The very first run
+  // creates it, because there is nowhere to put the lock until it exists.
+  expect(
+    "the inbox does not exist before the first run",
+    !existsSync(INBOX),
+    INBOX,
+  );
+
   // ---- A run that finds the lock held does nothing ----
   // The scheduler calls the route every five minutes and a large fetch can
   // take longer than that, so two runs must not overlap.
   const lockPath = join(INBOX, ".ingest.lock");
-  writeFileSync(lockPath, "99999 2026-12-08T12:00:00.000Z\n");
   const busy = await fetch(`${BASE_URL}/api/cron/ingest`, {
     method: "POST",
     headers: { "x-cron-secret": CRON_SECRET },
   });
-  expect("a call that finds the lock held succeeds", busy.status === 200, `status=${busy.status}`);
-  const busyBody = await busy.json();
+  expect("the first run succeeds", busy.status === 200, `status=${busy.status}`);
+  expect(
+    "the app creates the inbox",
+    existsSync(INBOX),
+    INBOX,
+  );
+
+  writeFileSync(lockPath, "99999 2026-12-08T12:00:00.000Z\n");
+  const held = await fetch(`${BASE_URL}/api/cron/ingest`, {
+    method: "POST",
+    headers: { "x-cron-secret": CRON_SECRET },
+  });
+  expect("a call that finds the lock held succeeds", held.status === 200, `status=${held.status}`);
+  const heldBody = await held.json();
   expect(
     "a call that finds the lock held says so",
-    busyBody.busy === true,
-    JSON.stringify(busyBody).slice(0, 200),
+    heldBody.busy === true,
+    JSON.stringify(heldBody).slice(0, 200),
   );
   expect(
     "a call that finds the lock held does no work",
-    busyBody.drive === undefined && busyBody.ingest === undefined,
-    JSON.stringify(busyBody).slice(0, 200),
+    heldBody.drive === undefined && heldBody.ingest === undefined,
+    JSON.stringify(heldBody).slice(0, 200),
   );
   rmSync(lockPath, { force: true });
 

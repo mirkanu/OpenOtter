@@ -1,4 +1,4 @@
-import { open, stat, unlink } from "fs/promises";
+import { mkdir, open, stat, unlink } from "fs/promises";
 import path from "path";
 import { INGEST_INBOX_DIR } from "./upload-paths";
 
@@ -39,6 +39,11 @@ export interface IngestLock {
  */
 export async function acquireIngestLock(): Promise<IngestLock | null> {
   const lockPath = path.join(INGEST_INBOX_DIR, LOCK_NAME);
+
+  // The inbox is the app's own directory, so the app creates it. Without
+  // this the very first run fails to take the lock, because there is
+  // nowhere to put it.
+  await mkdir(INGEST_INBOX_DIR, { recursive: true });
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
