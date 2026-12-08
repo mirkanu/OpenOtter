@@ -47,7 +47,7 @@ function expect(label, cond, detail = "") {
 
 function prepareTempSources() {
   const dir = mkdtempSync(join(repo, ".verify-tmp-"));
-  for (const name of ["database.ts", "email.ts", "settings.ts", "secrets.ts", "recording-store.ts", "types.ts"]) {
+  for (const name of ["database.ts", "email.ts", "settings.ts", "secrets.ts", "recording-store.ts", "speaker-names.ts", "types.ts"]) {
     const source = readFileSync(join(repo, "src", "lib", name), "utf8");
     writeFileSync(
       join(dir, name),

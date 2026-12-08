@@ -45,6 +45,7 @@ function prepareTempSources() {
     "secrets.ts",
     "database.ts",
     "recording-store.ts",
+    "speaker-names.ts",
     "types.ts",
   ];
   for (const name of names) {
@@ -135,6 +136,30 @@ async function main() {
   expect(
     "the body links back to the recording",
     body.includes("https://otter.example.com/recordings/rec-body-1"),
+  );
+
+  // The automatic names are shown when the owner has no name of their own,
+  // and the owner's name still wins over the automatic one.
+  const automaticBody = email.buildTranscriptEmailBody({
+    ...recording,
+    speaker_names: {},
+    auto_speaker_names: { A: "Michel Martin", B: "Peter DeCarlo" },
+  });
+  expect(
+    "the body shows the automatic name when the owner has none",
+    automaticBody.includes("Michel Martin: First passage."),
+    automaticBody.split("\n").filter((l) => l.includes("passage.")).join(" | "),
+  );
+  const bothBody = email.buildTranscriptEmailBody({
+    ...recording,
+    speaker_names: { B: "Alex" },
+    auto_speaker_names: { A: "Michel Martin", B: "Peter DeCarlo" },
+  });
+  expect(
+    "the body's own name wins over the automatic one",
+    bothBody.includes("Alex: Second passage.") &&
+      bothBody.includes("Michel Martin: First passage."),
+    bothBody.split("\n").filter((l) => l.includes("passage.")).join(" | "),
   );
 
   const empty = email.buildTranscriptEmailBody({

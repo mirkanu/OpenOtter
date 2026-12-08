@@ -11,9 +11,9 @@ with the number of speakers.
 AssemblyAI now offers Speaker Identification on the same diarized transcript:
 it replaces the generic labels with real names or roles, inferred from the
 conversation, with no voiceprint enrollment. This was verified live against the
-production credential (see design.md) — both the request-time and the
-after-the-fact forms return a label→name mapping that lands directly on the
-utterances.
+production credential (see design.md) — the after-the-fact form returns a
+label→name mapping keyed by the transcript's own diarisation labels, and leaves
+the stored transcript untouched.
 
 The work is now: let the owner declare who might be speaking, and have the
 transcript arrive already named.
@@ -22,14 +22,15 @@ transcript arrive already named.
 
 - The owner can list the people who appear in their recordings (names, or
   roles when names are unknown), and choose whether identification runs at all.
-- Transcriptions request Speaker Identification from AssemblyAI when that list
-  is configured, and the returned labels are real names or roles instead of
-  `Speaker A` / `Speaker B`.
+- Once a transcript is complete, the system asks AssemblyAI to identify the
+  speakers against that list, and the returned labels are real names or roles
+  instead of `Speaker A` / `Speaker B`.
 - A recording with only one speaker is left alone: no name is invented for a
-  lone voice, because there is nothing to disambiguate.
-- The auto-assigned names seed the existing per-recording speaker-name map, so
-  the current rename UI shows them as the starting values and the owner can
-  still override any of them by hand.
+  lone voice, because there is nothing to disambiguate, and the add-on is not
+  paid for.
+- The auto-assigned names are stored in their own column, separate from the
+  owner's manual map, so an automatic assignment can never overwrite a manual
+  correction. The manual name wins wherever a name is displayed.
 - Speaker Identification can also be applied to a transcript that was already
   transcribed, so the 27 existing recordings can be named without being
   re-transcribed.
@@ -55,15 +56,19 @@ AssemblyAI does not offer it, and it is a substantially larger build.
 
 ## Impact
 
-- `src/lib/assemblyai.ts` — `submitTranscription` gains the
-  `speech_understanding` request; a new function applies identification to an
-  existing transcript.
-- `src/lib/settings.ts` — the known-speaker list and the
+- `src/lib/assemblyai.ts` — a new function identifies the speakers of a
+  completed transcript, through the Speech Understanding API.
+- `src/lib/settings.ts` — the known-speaker list, the mode and the
   enable/disable flag, stored in the `settings` table.
-- `src/lib/recording-store.ts` — recording the auto-assigned names so the
-  existing rename UI and the transcript email show them.
+- `src/lib/recording-store.ts` — storing the auto-assigned names separately
+  from the manual map, and resolving the effective name.
+- `src/lib/database.ts` — the two new columns, added idempotently.
 - `src/app/api/recordings/[id]/route.ts` — the existing rename endpoint keeps
-  its behaviour; the change is only what seeds it.
+  its behaviour, with one exception: a speaker that has an automatic name can
+  be taken back to its label.
+- `src/app/api/recordings/[id]/identify-speakers/route.ts` and
+  `src/components/IdentifySpeakersButton.tsx` — naming a stored transcript
+  from the recording page.
 - `src/app/api/settings/route.ts` and `src/components/SettingsForm.tsx` — the
   owner edits the known-speaker list from the settings screen.
 - `src/app/api/transcribe/[jobId]/route.ts` and `src/lib/pending-jobs.ts` —

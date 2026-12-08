@@ -86,11 +86,19 @@ export async function PATCH(
       );
     }
 
-    // Trim values; drop entries whose trimmed value is empty or equals the original label
+    // Trim values; drop entries whose trimmed value is empty or equals the
+    // original label.
+    //
+    // The exception is a speaker that has an AUTOMATIC name: there, the raw
+    // label is the owner saying "this one stays anonymous", so it is kept.
+    // Without it the owner could name a speaker but never un-name one, and
+    // an automatic assignment would sit there for good.
+    const automatic = recording.auto_speaker_names ?? {};
     const cleanedMap: Record<string, string> = {};
     for (const [original, value] of Object.entries(speakerNames as Record<string, string>)) {
       const trimmed = value.trim();
-      if (trimmed === "" || trimmed === original) continue;
+      if (trimmed === "") continue;
+      if (trimmed === original && !automatic[original]) continue;
       cleanedMap[original] = trimmed;
     }
 

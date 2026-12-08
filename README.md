@@ -10,6 +10,7 @@ Otter.ai costs £20/month. This costs pennies. OpenOtter is a mobile-first web a
 
 - Upload MP3, WAV, or M4A files directly from iPhone (Safari-compatible file picker)
 - Speaker diarization — transcript shows who said what, not just a wall of text
+- Automatic speaker naming — AssemblyAI names the speakers of each transcript against a list you keep, and your own renames still win
 - Transcript emails — a finished transcript arrives in your inbox, with the whole thing and a link back to the app
 - Synchronized audio player — tap any line in the transcript to jump to that moment
 - Recordings library with date, duration, and speaker count at a glance
@@ -138,6 +139,49 @@ A transcript is emailed exactly once, even when both the browser poll and the
 nightly reconcile pass see the same completion. If a send fails, the reason is
 recorded on the recording and the nightly cleanup job retries it within a
 day — the transcript itself is never affected.
+
+## Naming the speakers for you
+
+By default a transcript's speakers are anonymous — `Speaker A`, `Speaker B` —
+and you rename them by hand on each recording. The app can name them instead.
+
+Open `/settings` → **Speaker names**, list the people who appear in your
+recordings (one per line), and turn **Name speakers automatically** on. The
+list is a plain setting, not a credential: it is stored unencrypted in the
+database and is shown back to you in the form.
+
+What happens then:
+
+- When a transcript finishes, the app asks AssemblyAI to identify its speakers
+  against your list. The transcript shows `Michel Martin` and `Peter DeCarlo`
+  instead of `A` and `B`.
+- A recording with **one** speaker is left alone. There is nothing to tell one
+  voice from another, so no name is invented and nothing is charged.
+- A speaker the service cannot match keeps their anonymous label. A name is
+  never invented for someone you did not list.
+- You can label people by their **role** instead of their name (`Host`,
+  `Guest`) — the same list, a different kind of label.
+- Your own renames always win. The automatic names are stored separately from
+  the names you type, so re-running the naming never overwrites a correction
+  you made.
+- You can name a transcript that was **already** transcribed without
+  uploading it again — open the recording and press **Name speakers**. Its
+  audio is not read, and its text does not change. That is how the recordings
+  that predate the feature get named.
+
+Two things worth knowing:
+
+- **It costs money.** Speaker Identification is an AssemblyAI add-on charged at
+  **$0.02 per audio hour** at the default effort ($0.10 at medium). It is
+  charged only on recordings with more than one speaker, and only while the
+  feature is on and a list is configured. With the feature off, transcription
+  costs exactly what it costs today.
+- **It works from the conversation, not from voices.** The service infers who
+  is speaking from what is said, so a person who is never mentioned aloud
+  cannot be picked out, and two people who are never distinguished may be
+  labelled arbitrarily. That is why your manual rename remains the correction.
+
+Clearing the list turns the feature off and restores the anonymous labels.
 
 ## Roadmap
 

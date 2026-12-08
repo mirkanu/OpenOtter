@@ -70,6 +70,101 @@ export async function submitTranscription(filepath: string): Promise<string> {
 }
 
 /**
+ * The Speech Understanding gateway. Speaker Identification is applied to a
+ * transcript that is ALREADY complete, through this endpoint — the SDK has no
+ * client method for it, so the call is made with fetch.
+ *
+ * The request-time form (POST /v2/transcript with the same
+ * `speech_understanding` block) is deliberately NOT used here: it relabels the
+ * transcript's own utterances and leaves no trace of the original diarisation
+ * labels, and the labels are the key the owner's manual name map is built on.
+ * The gateway form leaves the stored transcript exactly as it was.
+ */
+const SPEECH_UNDERSTANDING_ENDPOINT =
+  "https://llm-gateway.assemblyai.com/v1/understanding";
+
+const SPEECH_UNDERSTANDING_TIMEOUT_MS = 120_000;
+
+export interface SpeakerIdentificationOptions {
+  /** The people (or roles) the owner expects to hear. */
+  knownValues: string[];
+  /** Whether the list holds names or roles. */
+  speakerType: "name" | "role";
+}
+
+/**
+ * The shape of the gateway response we read. Only the mapping is used; the
+ * rest of the body is ignored on purpose.
+ */
+interface SpeechUnderstandingResponse {
+  speech_understanding?: {
+    response?: {
+      speaker_identification?: {
+        mapping?: Record<string, string>;
+      };
+    };
+  };
+}
+
+/**
+ * Asks AssemblyAI to name the speakers of a completed transcript.
+ *
+ * The returned map is keyed by the transcript's OWN diarisation labels — `A`,
+ * `B`, `C` — and valued with the assigned name or role. A speaker the model
+ * could not name maps to its own label, so the caller can tell an assigned
+ * name from an unnamed speaker.
+ *
+ * The stored transcript is not modified: this is a separate call against a
+ * finished transcript, and the transcript keeps its labels and its text.
+ */
+export async function identifySpeakers(
+  transcriptId: string,
+  options: SpeakerIdentificationOptions
+): Promise<Record<string, string>> {
+  const apiKey = getSecret("assemblyai_api_key");
+  if (!apiKey) {
+    if (hasSecret("assemblyai_api_key")) {
+      throw new Error(ASSEMBLYAI_KEY_UNDECRYPTABLE_MESSAGE);
+    }
+    throw new Error(ASSEMBLYAI_KEY_MISSING_MESSAGE);
+  }
+
+  const response = await fetch(SPEECH_UNDERSTANDING_ENDPOINT, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+      "User-Agent": "OpenOtter",
+    },
+    body: JSON.stringify({
+      transcript_id: transcriptId,
+      speech_understanding: {
+        request: {
+          speaker_identification: {
+            speaker_type: options.speakerType,
+            known_values: options.knownValues,
+          },
+        },
+      },
+    }),
+    signal: AbortSignal.timeout(SPEECH_UNDERSTANDING_TIMEOUT_MS),
+  });
+
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    throw new Error(
+      `AssemblyAI rejected the speaker identification request (HTTP ${response.status})${
+        detail ? `: ${detail.slice(0, 200)}` : ""
+      }`
+    );
+  }
+
+  const body = (await response.json()) as SpeechUnderstandingResponse;
+  const mapping = body.speech_understanding?.response?.speaker_identification?.mapping;
+  return mapping ?? {};
+}
+
+/**
  * Get transcription status and result.
  * @param transcriptId - AssemblyAI transcript ID
  * @returns Transcript result with utterances if completed

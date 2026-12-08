@@ -39,12 +39,14 @@ export function saveRecording(
       id, filename, filepath, status,
       audio_duration, confidence, speaker_count, utterances_json,
       file_created_at, recorded_at, transcript_text,
+      assemblyai_transcript_id,
       created_at, updated_at,
       delete_after
     ) VALUES (
       ?, ?, ?, ?,
       ?, ?, ?, ?,
       ?, ?, ?,
+      ?,
       datetime('now'), datetime('now'),
       datetime('now', '+' || COALESCE((SELECT value FROM settings WHERE key='default_retention_days'), '7') || ' days')
     )
@@ -61,7 +63,10 @@ export function saveRecording(
     utterancesJson,
     fileCreatedAt ?? null,
     recordedAt ?? null,
-    transcript.text ?? null
+    transcript.text ?? null,
+    // The AssemblyAI transcript this row came from. It is what lets the
+    // recording be named later without the audio being transcribed again.
+    transcript.id ?? null
   );
 
   // Row was inserted — it is new, we own the id.
@@ -111,7 +116,7 @@ export function saveRecording(
          filename = ?, status = ?, updated_at = datetime('now'),
          audio_duration = ?, confidence = ?, speaker_count = ?,
          utterances_json = ?, file_created_at = ?, recorded_at = ?,
-         transcript_text = ?,
+         transcript_text = ?, assemblyai_transcript_id = ?,
          delete_after = datetime('now', '+' || COALESCE((SELECT value FROM settings WHERE key='default_retention_days'), '7') || ' days')
        WHERE id = ?`
     ).run(
@@ -124,6 +129,7 @@ export function saveRecording(
       fileCreatedAt ?? null,
       recordedAt ?? null,
       transcript.text ?? null,
+      transcript.id ?? null,
       existing.id
     );
   }
@@ -166,7 +172,7 @@ export function getAllRecordings(): RecordingMetadata[] {
   const rows = db.prepare(`
     SELECT id, filename, filepath, status, audio_duration, confidence, speaker_count,
            utterances_json, created_at, updated_at, file_created_at, recorded_at, transcribed_at,
-           speaker_names_json, transcript_text,
+           speaker_names_json, auto_speaker_names_json, assemblyai_transcript_id, transcript_text,
            pinned, pinned_until, delete_after, kept_at, audio_expired,
            email_sent_at, email_claimed_at
     FROM recordings
@@ -188,6 +194,8 @@ export function getAllRecordings(): RecordingMetadata[] {
     recorded_at: row.recorded_at as string | undefined,
     transcribed_at: row.transcribed_at as string | undefined,
     speaker_names: row.speaker_names_json ? JSON.parse(row.speaker_names_json as string) : undefined,
+    auto_speaker_names: row.auto_speaker_names_json ? JSON.parse(row.auto_speaker_names_json as string) : undefined,
+    assemblyai_transcript_id: row.assemblyai_transcript_id as string | undefined,
     transcript_text: row.transcript_text as string | undefined,
     pinned: row.pinned as number | undefined,
     pinned_until: row.pinned_until as string | null | undefined,
@@ -205,7 +213,7 @@ export function getRecordingById(id: string): RecordingMetadata | null {
   const row = db.prepare(`
     SELECT id, filename, filepath, status, audio_duration, confidence, speaker_count,
            utterances_json, created_at, updated_at, file_created_at, recorded_at, transcribed_at,
-           speaker_names_json, transcript_text,
+           speaker_names_json, auto_speaker_names_json, assemblyai_transcript_id, transcript_text,
            pinned, pinned_until, delete_after, kept_at, audio_expired,
            email_sent_at, email_claimed_at
     FROM recordings
@@ -229,6 +237,8 @@ export function getRecordingById(id: string): RecordingMetadata | null {
     recorded_at: row.recorded_at as string | undefined,
     transcribed_at: row.transcribed_at as string | undefined,
     speaker_names: row.speaker_names_json ? JSON.parse(row.speaker_names_json as string) : undefined,
+    auto_speaker_names: row.auto_speaker_names_json ? JSON.parse(row.auto_speaker_names_json as string) : undefined,
+    assemblyai_transcript_id: row.assemblyai_transcript_id as string | undefined,
     transcript_text: row.transcript_text as string | undefined,
     pinned: row.pinned as number | undefined,
     pinned_until: row.pinned_until as string | null | undefined,
@@ -251,5 +261,46 @@ export function updateSpeakerNames(id: string, names: Record<string, string>): b
   const info = db.prepare(
     `UPDATE recordings SET speaker_names_json = ?, updated_at = datetime('now') WHERE id = ?`
   ).run(JSON.stringify(names), id);
+  return info.changes > 0;
+}
+
+/**
+ * Stores the names AssemblyAI assigned to a recording's speakers.
+ *
+ * These go in their OWN column, never in speaker_names_json. The manual map
+ * holds names the owner typed; mixing an automatic assignment into it would
+ * make the two indistinguishable and the next automatic assignment would
+ * overwrite the owner's own correction.
+ *
+ * The map is keyed by the transcript's diarisation labels, so it composes
+ * with the manual map without any translation.
+ */
+export function updateAutoSpeakerNames(
+  id: string,
+  names: Record<string, string>
+): boolean {
+  const db = getDatabase();
+  const info = db.prepare(
+    `UPDATE recordings SET auto_speaker_names_json = ?, updated_at = datetime('now') WHERE id = ?`
+  ).run(JSON.stringify(names), id);
+  return info.changes > 0;
+}
+
+/**
+ * Records the AssemblyAI transcript a recording came from.
+ *
+ * It is what lets a transcript that was already transcribed be named without
+ * the audio being transcribed again. Rows that predate the column are
+ * backfilled by matching the stored utterances against the account's
+ * transcripts.
+ */
+export function updateAssemblyAITranscriptId(
+  id: string,
+  transcriptId: string
+): boolean {
+  const db = getDatabase();
+  const info = db.prepare(
+    `UPDATE recordings SET assemblyai_transcript_id = ?, updated_at = datetime('now') WHERE id = ?`
+  ).run(transcriptId, id);
   return info.changes > 0;
 }

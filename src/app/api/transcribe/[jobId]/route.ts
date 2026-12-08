@@ -3,6 +3,7 @@ import { getTranscriptionResult } from "@/lib/assemblyai";
 import { saveRecording, updateTranscribedAt } from "@/lib/recording-store";
 import { clearPendingJob } from "@/lib/pending-jobs";
 import { sendTranscriptEmail } from "@/lib/email";
+import { identifyRecordingSpeakers } from "@/lib/speaker-identification";
 import type { TranscriptResult } from "@/lib/types";
 
 // Disable caching for status endpoint
@@ -59,6 +60,20 @@ export async function GET(
           );
 
           if (justCompleted) {
+            // Name the speakers BEFORE the email is built, so the email
+            // carries the names rather than the anonymous labels. The
+            // identification is a no-op unless the owner has configured a
+            // known-speaker list, and it is skipped for a single-speaker
+            // recording, so neither case costs anything.
+            try {
+              await identifyRecordingSpeakers(recordingId);
+            } catch (e) {
+              console.warn(
+                `[speakers] failed to identify speakers for ${recordingId}:`,
+                e
+              );
+            }
+
             // Email the finished transcript to the owner. The send claims the
             // recording first, so the nightly reconcile pass — which can see
             // the same completion — cannot mail it twice. A failure here is
