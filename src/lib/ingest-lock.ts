@@ -91,17 +91,3 @@ export async function acquireIngestLock(): Promise<IngestLock | null> {
 
   return null;
 }
-
-/**
- * Whether another run holds the lock.
- *
- * A convenience for the caller that wants to say so in its report.
- */
-export async function ingestLockIsHeld(): Promise<boolean> {
-  try {
-    await stat(path.join(INGEST_INBOX_DIR, LOCK_NAME));
-    return true;
-  } catch {
-    return false;
-  }
-}
