@@ -7,6 +7,28 @@ import { reconcilePendingJobs } from "@/lib/pending-jobs";
 export const dynamic = "force-dynamic";
 
 /**
+ * Removes the Drive credential from a message before it is put in a
+ * response.
+ *
+ * The error text comes from rclone, and rclone does not print credentials —
+ * but the Drive credential must never reach an API response, and the cost
+ * of being certain is three lines. A message that somehow carried the
+ * token would be redacted rather than served.
+ */
+function scrub(message: string): string {
+  let out = message;
+  for (const secret of [
+    process.env.RCLONE_CONFIG_GDRIVE_TOKEN,
+    process.env.RCLONE_CONFIG_GDRIVE_CLIENT_SECRET,
+    process.env.RCLONE_CONFIG_GDRIVE_CLIENT_ID,
+  ]) {
+    if (!secret || secret.length < 8) continue;
+    out = out.split(secret).join("[redacted]");
+  }
+  return out;
+}
+
+/**
  * The ingest route: the one place a recording enters the app without a
  * browser.
  *
@@ -70,8 +92,10 @@ export async function POST(request: NextRequest) {
       const sync = await syncDriveToInbox();
       drive = { configured: true, ...sync };
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      console.error("[ingest] the Drive sync failed:", error);
+      const message = scrub(
+        error instanceof Error ? error.message : String(error)
+      );
+      console.error("[ingest] the Drive sync failed:", message);
 
       if (error instanceof DriveAuthError) {
         driveAuthFailed = true;

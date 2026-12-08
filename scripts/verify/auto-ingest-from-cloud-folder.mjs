@@ -345,10 +345,45 @@ async function main() {
   );
 
   // ---- The Drive credential never reaches the browser ----
-  const html = await (await fetch(`${BASE_URL}/settings`)).text();
+  // Every page the app serves, and every API response it returns.
+  const leakPattern = /RCLONE_CONFIG|gdrive|GDRIVE_CLIENT|gdrive:/i;
+  const pages = ["/", "/upload", "/recordings", "/settings"];
+  for (const path of pages) {
+    const html = await (await fetch(`${BASE_URL}${path}`)).text();
+    expect(
+      `the ${path} page never renders a Drive credential`,
+      !leakPattern.test(html),
+      leakPattern.test(html) ? html.slice(0, 200) : "",
+    );
+  }
+
+  for (const path of ["/api/settings", "/api/recordings"]) {
+    const body = await (await fetch(`${BASE_URL}${path}`)).text();
+    expect(
+      `the ${path} response never carries a Drive credential`,
+      !leakPattern.test(body),
+      leakPattern.test(body) ? body.slice(0, 200) : "",
+    );
+  }
+
+  // ---- The Drive credential is not in the database ----
+  const secretNames = db
+    .prepare("SELECT name FROM secrets")
+    .all()
+    .map((r) => r.name);
   expect(
-    "the settings page never renders a Drive credential",
-    !/RCLONE_CONFIG/i.test(html) && !/gdrive/i.test(html),
+    "the credential store holds no Drive credential",
+    !secretNames.some((n) => /drive|rclone/i.test(n)),
+    secretNames.join(","),
+  );
+  const settingsKeys = db
+    .prepare("SELECT key FROM settings")
+    .all()
+    .map((r) => r.key);
+  expect(
+    "the settings table holds no Drive credential",
+    !settingsKeys.some((k) => /drive|rclone/i.test(k)),
+    settingsKeys.join(","),
   );
 
   // ---- The transport passed its paths as argv ----
