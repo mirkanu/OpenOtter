@@ -66,12 +66,30 @@ Deployed to production on 2026-12-08:
   partial unique index on the Drive id.
 - The inbox is `/home/services/OpenOtter/inbox`, beside the upload
   directory and on the same filesystem, so a recording is moved rather than
-  copied.
+  copied. The app creates it.
 - The Drive source is switched off, because no credential exists yet. The
   route says so, and names the variables that are missing.
 
 The reconcile half is live regardless: an uploaded recording now finishes in
 minutes rather than at the next daily cleanup.
+
+## The live end-to-end run
+
+A three-second WAV and a copy of an existing recording were dropped into
+the production inbox, and the crontab did the rest:
+
+- `18:15:02` — the ingest run found both files. The copy of the existing
+  recording was recognised by the SHA-256 of its bytes and **not**
+  transcribed again (`skippedDuplicate: 1`); the new one was submitted
+  (`submitted: 1`).
+- `18:30:02` — the reconcile pass completed it. `reconciled: 1`, and the
+  recording had `status: completed`, a `transcribed_at` and an
+  `email_sent_at`. **Fifteen minutes, with no browser involved.**
+- It appeared in the recordings list at `GET /api/recordings`.
+
+The test artefacts were removed afterwards: the recording row, the audio
+file and the two `ingested_files` rows. The owner received one transcript
+email for the test recording, which cannot be unsent.
 
 ## What the owner has to do
 
