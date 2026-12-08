@@ -101,7 +101,11 @@ async function main() {
   // recording, and the metadata sidecar the recording app writes beside a
   // recording.
   const driveDir = join(WORK, "stub-drive");
-  rmSync(driveDir, { recursive: true, force: true });
+  // The folder is NOT wiped here: the verifier's shell script puts one
+  // recording in it whose transcription is meant to FAIL, and that file's
+  // hash is in the server's environment. The whole work directory is
+  // recreated by the shell script before every run, so the folder is
+  // clean either way.
   mkdirSync(driveDir, { recursive: true });
   writeFileSync(join(driveDir, "First recording.m4a"), Buffer.from("first-recording-bytes"));
   writeFileSync(join(driveDir, "Second recording.m4a"), Buffer.from("second-recording-bytes"));
@@ -373,6 +377,53 @@ async function main() {
   // ---- The inbox is empty once everything has been taken in ----
   const left = existsSync(INBOX) ? readdirSync(INBOX).filter((n) => !n.startsWith(".")) : [];
   expect("the inbox holds no unprocessed files", left.length === 0, `left=${JSON.stringify(left)}`);
+
+  // ---- A failed transcription sends no email and shows the failure ----
+  // A recording whose transcription fails must not be emailed, and the
+  // recording must say what happened. A silent failure would look exactly
+  // like a recording that never arrived.
+  writeFileSync(
+    join(driveDir, "Broken recording.m4a"),
+    readFileSync(join(WORK, "broken.bin"))
+  );
+
+  const beforeBroken = emails().length;
+  const broken = await fetch(`${BASE_URL}/api/cron/ingest`, {
+    method: "POST",
+    headers: { "x-cron-secret": CRON_SECRET },
+  });
+  expect("the broken recording is ingested", broken.status === 200, `status=${broken.status}`);
+
+  // The reconcile pass needs the job to be old enough to look at.
+  db.prepare(
+    "UPDATE pending_jobs SET created_at = datetime('now', '-30 minutes')"
+  ).run();
+
+  const brokenRun = await fetch(`${BASE_URL}/api/cron/ingest`, {
+    method: "POST",
+    headers: { "x-cron-secret": CRON_SECRET },
+  });
+  const brokenBody = await brokenRun.json();
+  expect(
+    "the failed transcription is reconciled, not left hanging",
+    brokenBody.reconcile?.reconciled === 1,
+    `reconciled=${brokenBody.reconcile?.reconciled}`,
+  );
+
+  const brokenRow = db
+    .prepare("SELECT filename, status FROM recordings WHERE filename = ?")
+    .get("Broken recording.m4a");
+  expect("the broken recording is stored", Boolean(brokenRow), JSON.stringify(brokenRow));
+  expect(
+    "the broken recording shows the failure",
+    brokenRow?.status === "error",
+    JSON.stringify(brokenRow),
+  );
+  expect(
+    "the failed transcription sends no email",
+    emails().length === beforeBroken,
+    `emails=${emails().length - beforeBroken}`,
+  );
 
   // ---- A revoked Drive credential is told apart from "nothing new" ----
   // This is the case that matters most for the owner: if the credential

@@ -47,6 +47,13 @@ mkdir -p "$WORK/uploads" "$WORK/inbox" "$DRIVE_DIR"
 : >"$LOG"
 : >"$RCLONE_LOG"
 
+# One recording whose transcription is meant to FAIL. The bytes live here,
+# in one place, and the hash of them goes to the server's environment so
+# the stub knows which upload to report as an error. The test copies these
+# bytes into the stub Drive folder when it wants that case.
+printf 'broken-recording-bytes' >"$WORK/broken.bin"
+BROKEN_SHA="$(sha256sum "$WORK/broken.bin" | cut -d' ' -f1)"
+
 echo "verify-auto-ingest-from-cloud-folder: work dir $WORK"
 
 echo "--- static checks ---"
@@ -131,12 +138,13 @@ else
   fail "the ingest route runs the same reconcile pass the cleanup route runs"
 fi
 
-# The inbox is the only ingest interface: the ingest code does not know
-# where a file came from.
-if grep -q "gdrive\|Drive" src/lib/ingest.ts; then
-  fail "the ingest core does not know about the Drive transport"
+# The inbox is the only ingest interface: the ingest core must not depend
+# on the Drive transport, or a second transport could not be added later
+# without a second implementation.
+if grep -q "from \"\./drive-source\"\|from \"\./drive-config\"\|require(.*drive-" src/lib/ingest.ts; then
+  fail "the ingest core does not depend on the Drive transport"
 else
-  pass "the ingest core does not know about the Drive transport"
+  pass "the ingest core does not depend on the Drive transport"
 fi
 
 echo "--- unit level: the format filter, the hash, the table ---"
@@ -164,6 +172,7 @@ RCLONE_CONFIG_GDRIVE_SCOPE="drive.readonly" \
 RCLONE_CONFIG_GDRIVE_ROOT_FOLDER_ID="verify-folder-id" \
 STUB_DRIVE_DIR="$DRIVE_DIR" \
 STUB_RCLONE_CALLS="$RCLONE_LOG" \
+STUB_ERROR_SHA256="$BROKEN_SHA" \
 NODE_OPTIONS="--import $PWD/scripts/verify/fetch-stub.mjs" \
   node_modules/.bin/next dev -H 127.0.0.1 -p "$PORT" >"$WORK/server.log" 2>&1 &
 SERVER_PID=$!
