@@ -31,7 +31,7 @@
 ## 4. Scheduler and completion
 
 - [x] 4.1 Add the ingest route gated by the existing cron secret, following the pattern of `/api/cron/cleanup`, and verify an unauthenticated call is refused and an authenticated call reports what it processed
-- [ ] 4.2 Add the crontab entry that calls the ingest route on the short interval, following the existing cleanup entry, and verify the route is reached
+- [x] 4.2 Add the crontab entry that calls the ingest route on the short interval, following the existing cleanup entry, and verify the route is reached
 - [x] 4.3 Verify an ingested recording completes without a browser: its transcript is stored, it appears in the recordings list, and its transcript email is sent — and verify it completes in minutes rather than at the next daily cleanup
 - [x] 4.4 Verify a failed ingested transcription sends no email and shows the failure on the recording
 - [x] 4.5 Verify an authentication failure against Drive is reported distinctly from "no new files", so a revoked refresh token is visible rather than silent
@@ -54,5 +54,36 @@ once the credential exists: the remote is defined by the environment alone,
 the credential reads and is scoped to reading only, the remote is pinned to
 one folder, and rclone wrote nothing to disk.
 
-Task 4.2 lands with the deployment of this branch.
+## What is live
+
+Deployed to production on 2026-12-08:
+
+- The route answers on `http://localhost:3009/api/cron/ingest`, refuses a
+  call without the cron secret with a `403`, and reports what it processed.
+- The crontab calls it every five minutes. The run at 18:00 is in
+  `logs/cron-ingest.log`.
+- The `ingested_files` table exists in the production database, with the
+  partial unique index on the Drive id.
+- The inbox is `/home/services/OpenOtter/inbox`, beside the upload
+  directory and on the same filesystem, so a recording is moved rather than
+  copied.
+- The Drive source is switched off, because no credential exists yet. The
+  route says so, and names the variables that are missing.
+
+The reconcile half is live regardless: an uploaded recording now finishes in
+minutes rather than at the next daily cleanup.
+
+## What the owner has to do
+
+1. A Google Cloud project with the Drive API enabled, and a desktop OAuth
+   client with the `drive.readonly` scope.
+2. The consent screen set to **In production**. A testing-status app issues
+   refresh tokens that expire after seven days, and a recording that
+   silently stops arriving is worse than one that never arrives.
+3. A refresh token for the client, and the VRP export folder's id.
+4. The six `RCLONE_CONFIG_GDRIVE_*` variables in `/home/services/.env.production`,
+   beside `CRON_SECRET`, and `pm2 reload openotter`.
+
+`bash scripts/check-drive-remote.sh` on the production host then says
+whether it worked.
 
