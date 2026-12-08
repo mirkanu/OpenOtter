@@ -45,8 +45,8 @@ The cleanup runs at `04:00` host-local time, every day. The ingest runs
 every five minutes. Both are in the `claude` user's crontab:
 
 ```cron
-0 4 * * * /bin/bash -c '. /home/services/.env.production && curl -sS -X POST -H "x-cron-secret: $CRON_SECRET" http://localhost:3009/api/cron/cleanup' >> /home/services/OpenOtter/logs/cron-cleanup.log 2>&1
-*/5 * * * * /bin/bash -c '. /home/services/.env.production && curl -sS -X POST -H "x-cron-secret: $CRON_SECRET" http://localhost:3009/api/cron/ingest' >> /home/services/OpenOtter/logs/cron-ingest.log 2>&1
+0 4 * * * /bin/bash -c ". /home/services/.env.production 2>/dev/null && curl -sS -X POST -H \"x-cron-secret: \$CRON_SECRET\" http://localhost:3009/api/cron/cleanup" >> /home/services/OpenOtter/logs/cron-cleanup.log 2>&1
+*/5 * * * * /bin/bash -c ". /home/services/.env.production 2>/dev/null && curl -sS -X POST -H \"x-cron-secret: \$CRON_SECRET\" http://localhost:3009/api/cron/ingest" >> /home/services/OpenOtter/logs/cron-ingest.log 2>&1
 ```
 
 Why this form:
@@ -66,8 +66,8 @@ full crontab).
 To install (idempotent — appends only if missing):
 
 ```sh
-CLEANUP_LINE='0 4 * * * /bin/bash -c ". /home/services/.env.production && curl -sS -X POST -H \"x-cron-secret: \$CRON_SECRET\" http://localhost:3009/api/cron/cleanup" >> /home/services/OpenOtter/logs/cron-cleanup.log 2>&1'
-INGEST_LINE='*/5 * * * * /bin/bash -c ". /home/services/.env.production && curl -sS -X POST -H \"x-cron-secret: \$CRON_SECRET\" http://localhost:3009/api/cron/ingest" >> /home/services/OpenOtter/logs/cron-ingest.log 2>&1'
+CLEANUP_LINE='0 4 * * * /bin/bash -c ". /home/services/.env.production 2>/dev/null && curl -sS -X POST -H \"x-cron-secret: \$CRON_SECRET\" http://localhost:3009/api/cron/cleanup" >> /home/services/OpenOtter/logs/cron-cleanup.log 2>&1'
+INGEST_LINE='*/5 * * * * /bin/bash -c ". /home/services/.env.production 2>/dev/null && curl -sS -X POST -H \"x-cron-secret: \$CRON_SECRET\" http://localhost:3009/api/cron/ingest" >> /home/services/OpenOtter/logs/cron-ingest.log 2>&1'
 ( crontab -l 2>/dev/null | grep -v cron-cleanup | grep -v cron-ingest; echo "$CLEANUP_LINE"; echo "$INGEST_LINE" ) | crontab -
 ```
 
