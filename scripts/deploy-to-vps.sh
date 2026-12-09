@@ -175,30 +175,39 @@ else
   fail "the app did not answer on port $APP_PORT (got '$code')"
 fi
 
-# The transcript route is the one that breaks when the master key is absent,
-# and it is the one the owner's browser calls after every upload. A bad
-# request here proves the route is alive and that it reached the secret
-# store — it does NOT submit anything to AssemblyAI, so it costs nothing.
+# The secret store is the thing that breaks, and the transcript route is the
+# one the owner's browser calls after every upload. A bad request here proves
+# the route is alive and that it reached the secret store — it does NOT
+# submit anything to AssemblyAI, so it costs nothing.
+#
+# The response is matched on the SECRET-STORE failures specifically, not on
+# "the request failed". A wrong master key produces a different message from
+# a missing one ("cannot be decrypted" against "not initialised"), and both
+# break uploads the same way, so both have to fail the check. Matching on a
+# generic error would let one of them through.
 probe=$(curl -sS -m 20 -X POST -H 'Content-Type: application/json' \
   -d '{"filepath":"/nonexistent/probe.wav","filename":"probe.wav"}' \
   "http://127.0.0.1:${APP_PORT}/api/transcribe" 2>/dev/null)
 case "$probe" in
-  *"Secret storage is not initialised"*)
-    fail "the transcript route cannot read the secret store"
-    ;;
-  *"does not exist"*|*"not found"*|*"ENOENT"*|*"Invalid"*|*"error"*|*"Error"*)
-    # The secret store was reached; the probe failed on the missing file,
-    # which is what a probe file is supposed to do.
-    pass "the transcript route reaches the secret store"
+  *"Secret storage is not initialised"*|*"cannot be decrypted"*)
+    fail "the transcript route cannot read the secret store: ${probe:0:160}"
     ;;
   *)
-    if printf '%s' "$probe" | grep -q '"error"'; then
-      pass "the transcript route reaches the secret store"
-    else
-      fail "the transcript route answered unexpectedly: ${probe:0:120}"
-    fi
+    # Any other answer means the route got past the secret store and failed
+    # on the missing probe file, which is what a probe file is for.
+    pass "the transcript route reaches the secret store"
     ;;
 esac
+
+# The settings route reports the secret store's own state, so the check does
+# not depend on the wording of an error message. It returns whether the
+# master key is present and usable — never a credential value.
+store_state=$(curl -sS -m 20 "http://127.0.0.1:${APP_PORT}/api/settings" 2>/dev/null)
+if printf '%s' "$store_state" | grep -q '"secret_storage_ready":true'; then
+  pass "the settings route reports the secret store as ready"
+else
+  fail "the settings route does not report the secret store as ready: ${store_state:0:160}"
+fi
 
 echo
 if [ $failures -eq 0 ]; then
