@@ -75,16 +75,21 @@ Otter.ai costs £20/month. This costs pennies. OpenOtter is a mobile-first web a
    pm2 start ecosystem.config.js
    ```
 
-   **When you change the server's environment file, deploy with
-   `scripts/deploy-to-vps.sh` rather than `pm2 reload`.** The master key that
-   decrypts the stored credentials is read from the environment file at start
-   time, and `pm2 reload` reuses the environment PM2 already holds — so a
-   reload can leave the app running without it. Every transcription then fails
-   with "Secret storage is not initialised" while the site keeps answering
-   200, which looks like a working app with a broken upload. The script
-   restarts from the ecosystem config, persists the environment with
+   **When you change the server's environment file, restart with
+   `scripts/restart-with-fresh-env.sh` rather than `pm2 reload`.** The master
+   key that decrypts the stored credentials is read from the environment file
+   at start time, and `pm2 reload` reuses the environment PM2 already holds —
+   so a reload can leave the app running without it. Every transcription then
+   fails with "Secret storage is not initialised" while the site keeps
+   answering 200, which looks like a working app with a broken upload. The
+   script restarts from the ecosystem config, persists the environment with
    `pm2 save` so the next PM2 restart restores the same one, and then
    verifies the running process actually holds what it needs.
+
+   It is an **environment** script, not a code deploy: ship a new version
+   with `git pull && npm run build`, and then run the script so the new
+   process is started from the ecosystem config rather than from the
+   environment PM2 already holds.
 
 7. **Protect with Cloudflare Access** — set up a self-hosted application in the Cloudflare Zero Trust dashboard pointing at your domain. Allows your email address only. No auth code required.
 
