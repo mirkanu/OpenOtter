@@ -104,22 +104,39 @@ pass() { echo "  PASS  $1"; }
 fail() { echo "  FAIL  $1"; failures=$((failures + 1)); }
 warn() { echo "  WARN  $1"; warns=$((warns + 1)); }
 
-# The environment the RUNNING process holds, as a NUL-separated blob split
-# into lines. Set once the pid is known.
-PROC_ENV=""
+# The pid of the running app. The checks below read its environment from
+# /proc, which is the environment the process actually holds.
+PROC_PID=""
 
 # ---------------------------------------------------------------- helpers ---
 
-# The value of a variable in the env file, parsed exactly the way the
-# ecosystem config's own loader parses it: the LAST definition wins, and one
-# layer of matching quotes is stripped. Printing a value is the caller's
-# choice; this function never prints anything on its own.
-env_file_value() {
+# The state of one variable, in the running process and in the environment
+# file together. Prints ONE word, and never a value:
+#
+#   same      — in both, and identical
+#   stale     — in both, but DIFFERENT (the process is on an old value)
+#   file-only — in the environment file, not in the process
+#   proc-only — in the process, not in the environment file
+#   absent    — in neither, or empty in either
+#
+# The comparison is made on SHA-256 digests, inside node, so that neither
+# value is ever held in a shell variable or written to the output. A value
+# that is present but DIFFERENT is "stale": that is the failure this whole
+# script exists to catch, and presence alone cannot see it.
+#
+# The process's environment is read as NUL-separated entries, which is how
+# the kernel holds it, so a value containing a newline is not truncated.
+var_state() {
+  local var="$1"
   node -e '
     const fs = require("fs");
-    const env = {};
+    const crypto = require("crypto");
+    const [pid, envFile, name] = process.argv.slice(1);
+
+    // The environment file, parsed the way the ecosystem config parses it.
+    const fileEnv = {};
     let raw = "";
-    try { raw = fs.readFileSync(process.argv[1], "utf8"); } catch (e) { raw = ""; }
+    try { raw = fs.readFileSync(envFile, "utf8"); } catch (e) { raw = ""; }
     for (const line of raw.split("\n")) {
       const trimmed = line.trim();
       if (!trimmed || trimmed.startsWith("#")) continue;
@@ -130,30 +147,39 @@ env_file_value() {
       if ((val.startsWith("\"") && val.endsWith("\"")) || (val.startsWith("\x27") && val.endsWith("\x27"))) {
         val = val.slice(1, -1);
       }
-      env[key] = val;
+      fileEnv[key] = val;
     }
-    const name = process.argv[2];
-    if (!(name in env)) process.exit(1);
-    process.stdout.write(env[name]);
-  ' "$ENV_FILE" "$1" 2>/dev/null
-}
 
-# The value of a variable in the running process's environment. Prints
-# nothing when the process does not hold it.
-proc_env_value() {
-  local var="$1" line
-  while IFS= read -r line; do
-    case "$line" in
-      "$var="*) printf '%s' "${line#*=}"; return 0 ;;
-    esac
-  done <<<"$PROC_ENV"
-  return 1
-}
+    // The environment of the running process: NUL-separated, as the kernel holds it.
+    const procEnv = {};
+    try {
+      const blob = fs.readFileSync("/proc/" + pid + "/environ");
+      for (const entry of blob.toString("binary").split("\0")) {
+        if (!entry) continue;
+        const idx = entry.indexOf("=");
+        if (idx === -1) continue;
+        procEnv[entry.slice(0, idx)] = entry.slice(idx + 1);
+      }
+    } catch (e) {
+      process.stdout.write("absent");
+      process.exit(0);
+    }
 
-# The digest of a value. Used so two values can be compared without either
-# of them ever being printed.
-digest_of() {
-  printf '%s' "$1" | sha256sum | cut -d' ' -f1
+    const fileValue = fileEnv[name];
+    const procValue = procEnv[name];
+    const inFile = fileValue !== undefined && fileValue !== "";
+    const inProc = procValue !== undefined && procValue !== "";
+    if (!inFile && !inProc) {
+      process.stdout.write("absent");
+    } else if (inFile && !inProc) {
+      process.stdout.write("file-only");
+    } else if (!inFile && inProc) {
+      process.stdout.write("proc-only");
+    } else {
+      const digest = (v) => crypto.createHash("sha256").update(v, "utf8").digest("hex");
+      process.stdout.write(digest(fileValue) === digest(procValue) ? "same" : "stale");
+    }
+  ' "$PROC_PID" "$ENV_FILE" "$var" 2>/dev/null
 }
 
 # ------------------------------------------------------------------ main ---
@@ -292,19 +318,30 @@ persist_environment() {
   local pm_home="$1"
 
   echo "-- persisting the environment to the pm2 dump"
-  pm2_scrubbed "$pm_home" save >/dev/null 2>&1
-  if [ $? -ne 0 ]; then
-    echo "  FAIL  pm2 save failed"
-    exit 1
-  fi
-  pass "pm2 save"
 
   # The dump holds the WHOLE shared estate environment, secrets included —
   # the master key, the cron secret and other projects' credentials. It must
   # not be readable by anyone but its owner.
   #
   # pm2 writes the dump with the default umask and keeps a backup copy
-  # (.bak) of the previous dump, so both are tightened. A wrong mode is a
+  # (.bak) of the previous dump. A tight umask makes BOTH files 600 as they
+  # are written, rather than creating them world-readable and tightening
+  # them afterwards — otherwise there is a window in which the previous
+  # dump's secrets are readable by anyone on the host.
+  local old_umask
+  old_umask="$(umask)"
+  umask 077
+  pm2_scrubbed "$pm_home" save >/dev/null 2>&1
+  local rc=$?
+  umask "$old_umask"
+
+  if [ $rc -ne 0 ]; then
+    echo "  FAIL  pm2 save failed"
+    exit 1
+  fi
+  pass "pm2 save"
+
+  # Tighten anything pm2 left wide, and check the result. A wrong mode is a
   # failure, not a warning: a world-readable dump is a credential leak.
   local dump="${pm_home}/dump.pm2" bak="${pm_home}/dump.pm2.bak"
   chmod 600 "$dump" 2>/dev/null
@@ -359,10 +396,10 @@ verify_app() {
   fi
   pass "$APP_NAME is running (pid $pid)"
 
-  # The environment the RUNNING process holds, not the one in the env file.
-  # This is the distinction that matters: the env file can be correct while
-  # the process is running on a stale snapshot.
-  PROC_ENV="$(tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null)"
+  # The checks below read the RUNNING process's environment, not the one in
+  # the env file. This is the distinction that matters: the env file can be
+  # correct while the process is running on a stale snapshot.
+  PROC_PID="$pid"
 
   check_required_vars
   check_env_file_vars
@@ -374,17 +411,23 @@ verify_app() {
 
 # Every required variable must be present in the running process AND
 # non-empty. An empty value is as broken as a missing one.
+#
+# The process's environment is read as NUL-separated entries — as the kernel
+# holds it — so a value containing a newline is not truncated into two
+# variables.
 check_required_vars() {
-  local var value missing=() empty=()
+  local var state missing=() stale=()
+
   for var in "${REQUIRED_VARS[@]}"; do
-    if ! value="$(proc_env_value "$var")"; then
-      missing+=("$var")
-    elif [ -z "$value" ]; then
-      empty+=("$var")
-    fi
+    state="$(var_state "$var")"
+    case "$state" in
+      same|proc-only) ;;
+      stale) stale+=("$var") ;;
+      *) missing+=("$var") ;;
+    esac
   done
 
-  if [ ${#missing[@]} -eq 0 ] && [ ${#empty[@]} -eq 0 ]; then
+  if [ ${#missing[@]} -eq 0 ] && [ ${#stale[@]} -eq 0 ]; then
     pass "the running process has all ${#REQUIRED_VARS[@]} required variables, none empty"
     return
   fi
@@ -392,8 +435,8 @@ check_required_vars() {
   if [ ${#missing[@]} -gt 0 ]; then
     fail "the running process is missing: ${missing[*]}"
   fi
-  if [ ${#empty[@]} -gt 0 ]; then
-    fail "the running process holds an EMPTY value for: ${empty[*]}"
+  if [ ${#stale[@]} -gt 0 ]; then
+    fail "the running process holds a STALE value for: ${stale[*]}"
   fi
   echo "        The app is running on a stale environment."
   echo "        Restart it from the ecosystem config: pm2 start ecosystem.config.js"
@@ -406,22 +449,15 @@ check_required_vars() {
 # environments, so a rotated key that the process still holds looks present
 # and behaves wrong.
 check_env_file_vars() {
-  local var file_value proc_value file_digest proc_digest stale=() absent=()
+  local var state stale=() absent=()
 
   for var in "${REQUIRED_ENV_FILE_VARS[@]}"; do
-    if ! file_value="$(env_file_value "$var")" || [ -z "$file_value" ]; then
-      absent+=("$var")
-      continue
-    fi
-    if ! proc_value="$(proc_env_value "$var")" || [ -z "$proc_value" ]; then
-      absent+=("$var")
-      continue
-    fi
-    file_digest="$(digest_of "$file_value")"
-    proc_digest="$(digest_of "$proc_value")"
-    if [ "$file_digest" != "$proc_digest" ]; then
-      stale+=("$var")
-    fi
+    state="$(var_state "$var")"
+    case "$state" in
+      same) ;;
+      stale) stale+=("$var") ;;
+      *) absent+=("$var") ;;
+    esac
   done
 
   if [ ${#absent[@]} -gt 0 ]; then
@@ -437,30 +473,42 @@ check_env_file_vars() {
   fi
 }
 
-# The Drive remote is optional. If the env file defines it, the running
-# process has to hold it too — otherwise the ingest silently stops.
+# The Drive remote is optional: a missing variable means the Drive source is
+# switched off, not that something is broken. But the two places that
+# decide whether it is on — the environment file and the running process —
+# have to AGREE, or the app and the operator disagree about whether the
+# ingest is running.
+#
+# All six absent from both: the source is off. All six present and
+# identical: the source is on. Anything in between is a failure.
 check_drive_vars() {
-  local var file_value proc_value missing=()
-  local defined=0
+  local var state on=0 off=0 bad=()
+  local bad_detail=""
 
   for var in "${DRIVE_VARS[@]}"; do
-    if file_value="$(env_file_value "$var")" && [ -n "$file_value" ]; then
-      defined=1
-      if ! proc_value="$(proc_env_value "$var")" || [ -z "$proc_value" ]; then
-        missing+=("$var")
-      fi
-    fi
+    state="$(var_state "$var")"
+    case "$state" in
+      same) on=$((on + 1)) ;;
+      absent) off=$((off + 1)) ;;
+      *)
+        bad+=("$var")
+        bad_detail="$bad_detail $var=$state"
+        ;;
+    esac
   done
 
-  if [ "$defined" -eq 0 ]; then
-    pass "the Drive remote is switched off (no Drive variables in the env file)"
+  if [ ${#bad[@]} -eq 0 ] && [ "$on" -eq 0 ]; then
+    pass "the Drive remote is switched off (no Drive variables in either place)"
     return
   fi
-  if [ ${#missing[@]} -eq 0 ]; then
-    pass "the running process holds the Drive variables"
-  else
-    fail "the running process is missing the Drive variables: ${missing[*]}"
+  if [ ${#bad[@]} -eq 0 ]; then
+    pass "the running process holds the Drive variables the environment file defines"
+    return
   fi
+  fail "the Drive variables disagree between the environment file and the running process:${bad_detail}"
+  echo "        'stale' means the two hold different values; 'file-only' means the"
+  echo "        variable never reached the process; 'proc-only' means the process"
+  echo "        still holds one the environment file no longer defines."
 }
 
 # The app answers on its port. A cold Next.js start can take a while, so the

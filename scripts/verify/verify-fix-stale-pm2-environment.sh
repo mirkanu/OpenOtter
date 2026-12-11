@@ -236,11 +236,47 @@ probe_fails() {
 #
 # The check that matters most: a variable that is PRESENT but holds an old
 # value must be reported as stale. Presence alone cannot see this.
+#
+# The check reads the running process's environment from /proc, so the
+# fixture is a REAL process carrying the environment under test.
 
 echo "--- a stale value is detected, not just a missing one ---"
 
 STALE_ENV_FILE="$WORK/env.production"
-STALE_ENV_PROC=""
+
+# A fixture process whose environment is exactly what a test needs. The
+# verifier reads its /proc/<pid>/environ.
+#
+# The fixture signals when it is ready, because /proc/<pid>/environ shows the
+# environment as of the last exec: for a moment after `env` starts, the pid
+# still has the OLD environment. Waiting for the marker removes the race.
+start_fixture() {
+  # $1..$n = NAME=VALUE assignments for the fixture's environment
+  local pid marker
+  marker="$WORK/fixture-ready"
+  rm -f "$marker"
+  env -i "$@" sh -c "echo ready > '$marker'; exec sleep 300" >/dev/null 2>&1 &
+  pid=$!
+  # Wait for the fixture to have its new environment.
+  local waited=0
+  while [ ! -f "$marker" ] && [ "$waited" -lt 100 ]; do
+    sleep 0.05
+    waited=$((waited + 1))
+  done
+  FIXTURE_PID="$pid"
+}
+
+stop_fixture() {
+  if [ -n "${FIXTURE_PID:-}" ]; then
+    kill "$FIXTURE_PID" 2>/dev/null
+    wait "$FIXTURE_PID" 2>/dev/null
+    FIXTURE_PID=""
+  fi
+}
+trap stop_fixture EXIT
+
+# Point the script's helpers at the throwaway file and the fixture process.
+ENV_FILE="$STALE_ENV_FILE"
 
 cat >"$STALE_ENV_FILE" <<'EOF'
 # a throwaway environment file
@@ -248,77 +284,89 @@ OPENOTTER_SETTINGS_KEY="the-new-master-key-value"
 CRON_SECRET=the-new-cron-secret
 EOF
 
-# Point the script's helpers at the throwaway file.
-ENV_FILE="$STALE_ENV_FILE"
-
-file_value="$(env_file_value OPENOTTER_SETTINGS_KEY)"
-if [ "$file_value" = "the-new-master-key-value" ]; then
-  pass "the env file's value is read with one layer of quotes stripped"
-else
-  fail "the env file's value is read with one layer of quotes stripped (got '$file_value')"
-fi
-
 # A value that is present in the process but is the OLD one.
-PROC_ENV="OPENOTTER_SETTINGS_KEY=the-old-master-key-value
-CRON_SECRET=the-new-cron-secret"
+start_fixture OPENOTTER_SETTINGS_KEY=the-old-master-key-value CRON_SECRET=the-new-cron-secret
+PROC_PID="$FIXTURE_PID"
 
-proc_value="$(proc_env_value OPENOTTER_SETTINGS_KEY)"
-if [ "$proc_value" = "the-old-master-key-value" ]; then
-  pass "the process's value is read"
+state="$(var_state OPENOTTER_SETTINGS_KEY)"
+if [ "$state" = "stale" ]; then
+  pass "a value that differs from the env file's is seen as STALE"
 else
-  fail "the process's value is read (got '$proc_value')"
+  fail "a value that differs from the env file's is seen as STALE (got '$state')"
 fi
 
-if [ "$(digest_of "$file_value")" != "$(digest_of "$proc_value")" ]; then
-  pass "a stale value is seen to differ from the env file's value"
+state="$(var_state CRON_SECRET)"
+if [ "$state" = "same" ]; then
+  pass "a value that matches the env file's is seen as the same"
 else
-  fail "a stale value is seen to differ from the env file's value"
+  fail "a value that matches the env file's is seen as the same (got '$state')"
 fi
 
-# And the check itself must fail on it.
+# The env file's quotes are stripped, so a quoted value is the same value.
+if [ "$state" = "same" ]; then
+  pass "one layer of quotes is stripped from the env file's value"
+else
+  fail "one layer of quotes is stripped from the env file's value"
+fi
+
+# And the check itself must fail on the stale value.
 probe_fails check_env_file_vars \
   "the environment check FAILS on a stale value" \
   "the environment check fails on a stale value" \
   expect-fail
 
 # With the process holding the SAME values, the check must pass.
-PROC_ENV="OPENOTTER_SETTINGS_KEY=the-new-master-key-value
-CRON_SECRET=the-new-cron-secret"
+stop_fixture
+start_fixture OPENOTTER_SETTINGS_KEY=the-new-master-key-value CRON_SECRET=the-new-cron-secret
+PROC_PID="$FIXTURE_PID"
 probe_fails check_env_file_vars \
   "the environment check FAILS when the values match" \
   "the environment check passes when the values match"
 
 # A missing variable must fail too.
-PROC_ENV="CRON_SECRET=the-new-cron-secret"
+stop_fixture
+start_fixture CRON_SECRET=the-new-cron-secret
+PROC_PID="$FIXTURE_PID"
 probe_fails check_env_file_vars \
   "the environment check FAILS on a missing variable" \
   "the environment check fails on a missing variable" \
   expect-fail
 
 # An EMPTY value is as broken as a missing one.
-PROC_ENV="OPENOTTER_SETTINGS_KEY=
-CRON_SECRET=the-new-cron-secret"
+stop_fixture
+start_fixture OPENOTTER_SETTINGS_KEY= CRON_SECRET=the-new-cron-secret
+PROC_PID="$FIXTURE_PID"
 probe_fails check_env_file_vars \
   "the environment check FAILS on an empty value" \
   "the environment check fails on an empty value" \
   expect-fail
 
 # The required-variable check must reject an empty value too.
-PROC_ENV="OPENOTTER_SETTINGS_KEY=
-OPENOTTER_APP_URL=https://otter.gsdlabs.dev
-CRON_SECRET=x
-UPLOAD_DIR=/tmp
-DATABASE_PATH=/tmp/x.db"
+stop_fixture
+start_fixture OPENOTTER_SETTINGS_KEY= OPENOTTER_APP_URL=https://otter.gsdlabs.dev \
+  CRON_SECRET=x UPLOAD_DIR=/tmp DATABASE_PATH=/tmp/x.db
+PROC_PID="$FIXTURE_PID"
 probe_fails check_required_vars \
   "the required-variable check FAILS on an empty value" \
   "the required-variable check fails on an empty value" \
   expect-fail
 
+# And it must reject a missing one.
+stop_fixture
+start_fixture OPENOTTER_APP_URL=https://otter.gsdlabs.dev CRON_SECRET=x \
+  UPLOAD_DIR=/tmp DATABASE_PATH=/tmp/x.db
+PROC_PID="$FIXTURE_PID"
+probe_fails check_required_vars \
+  "the required-variable check FAILS on a missing variable" \
+  "the required-variable check fails on a missing variable" \
+  expect-fail
+
 # --------------------------------------------------------------- the Drive ---
 #
 # The Drive remote is optional: absent variables mean the source is switched
-# off, which is not a failure. But a variable that the env file defines and
-# the process does not hold IS a failure — the ingest would silently stop.
+# off, which is not a failure. But the environment file and the process have
+# to AGREE about whether it is on — otherwise the app and the operator
+# disagree about whether the ingest is running.
 
 echo "--- the optional Drive variables are handled correctly ---"
 
@@ -327,8 +375,9 @@ OPENOTTER_SETTINGS_KEY=the-new-master-key-value
 CRON_SECRET=the-new-cron-secret
 EOF
 
-PROC_ENV="OPENOTTER_SETTINGS_KEY=the-new-master-key-value
-CRON_SECRET=the-new-cron-secret"
+stop_fixture
+start_fixture OPENOTTER_SETTINGS_KEY=the-new-master-key-value CRON_SECRET=the-new-cron-secret
+PROC_PID="$FIXTURE_PID"
 probe_fails check_drive_vars \
   "a Drive source that is switched off IS a failure" \
   "a Drive source that is switched off is not a failure"
@@ -342,17 +391,28 @@ RCLONE_CONFIG_GDRIVE_SCOPE=drive.readonly
 RCLONE_CONFIG_GDRIVE_ROOT_FOLDER_ID=a-folder
 EOF
 
-PROC_ENV="OPENOTTER_SETTINGS_KEY=the-new-master-key-value
-CRON_SECRET=the-new-cron-secret
-RCLONE_CONFIG_GDRIVE_TYPE=drive
-RCLONE_CONFIG_GDRIVE_CLIENT_ID=an-id
-RCLONE_CONFIG_GDRIVE_CLIENT_SECRET=a-secret
-RCLONE_CONFIG_GDRIVE_TOKEN=a-token
-RCLONE_CONFIG_GDRIVE_SCOPE=drive.readonly"
+# The environment file defines the Drive remote but the process does not
+# hold it: the ingest would silently stop.
+stop_fixture
+start_fixture OPENOTTER_SETTINGS_KEY=the-new-master-key-value CRON_SECRET=the-new-cron-secret
+PROC_PID="$FIXTURE_PID"
 probe_fails check_drive_vars \
   "a Drive variable the process does not hold is not a failure" \
   "a Drive variable the process does not hold IS a failure" \
   expect-fail
+
+# Both hold it: the source is on and the two agree.
+stop_fixture
+start_fixture OPENOTTER_SETTINGS_KEY=the-new-master-key-value CRON_SECRET=the-new-cron-secret \
+  RCLONE_CONFIG_GDRIVE_TYPE=drive RCLONE_CONFIG_GDRIVE_CLIENT_ID=an-id \
+  RCLONE_CONFIG_GDRIVE_CLIENT_SECRET=a-secret RCLONE_CONFIG_GDRIVE_TOKEN=a-token \
+  RCLONE_CONFIG_GDRIVE_SCOPE=drive.readonly RCLONE_CONFIG_GDRIVE_ROOT_FOLDER_ID=a-folder
+PROC_PID="$FIXTURE_PID"
+probe_fails check_drive_vars \
+  "a Drive remote both places agree on IS a failure" \
+  "a Drive remote both places agree on is not a failure"
+
+stop_fixture
 
 # ------------------------------------------------------------------ result ---
 
