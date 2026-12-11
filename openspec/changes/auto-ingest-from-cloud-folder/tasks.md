@@ -100,8 +100,18 @@ email for the test recording, which cannot be unsent.
    silently stops arriving is worse than one that never arrives.
 3. A refresh token for the client, and the VRP export folder's id.
 4. The six `RCLONE_CONFIG_GDRIVE_*` variables in `/home/services/.env.production`,
-   beside `CRON_SECRET`, and `pm2 reload openotter`.
+   beside `CRON_SECRET`, and then **restart with
+   `bash scripts/restart-with-fresh-env.sh`** — not `pm2 reload openotter`.
+
+   A bare `pm2 reload` reuses the environment pm2 already holds, so it can
+   leave the app running without the master key that decrypts the stored
+   credentials, and every transcription then fails while the site keeps
+   answering 200. The restart script restarts from the ecosystem config
+   (which re-reads the env file), persists the environment with `pm2 save`,
+   and verifies the running process actually holds what it needs.
+   See issue #15 and the `fix-stale-pm2-environment` change.
 
 `bash scripts/check-drive-remote.sh` on the production host then says
-whether it worked.
+whether the Drive remote itself is right; the restart script says whether
+the app came back with the environment it needs.
 
