@@ -972,9 +972,22 @@ async function main() {
   process.on("SIGINT", shutdown);
 }
 
-const invokedDirectly =
-  process.argv[1] && import.meta.url === `file://${process.argv[1]}`;
-if (invokedDirectly) {
+/**
+ * Whether this file is the program being run, rather than a module that
+ * something else imported.
+ *
+ * Under pm2 the program is not started with its own path as the first
+ * argument: pm2 runs its own wrapper and loads this file from it, so the
+ * first argument is pm2's file and this check would miss. pm2 says which
+ * program it started in the environment, so that is checked too.
+ */
+const isEntryPoint =
+  (typeof process.env.pm_exec_path === "string" &&
+    import.meta.url === `file://${process.env.pm_exec_path}`) ||
+  (Boolean(process.argv[1]) &&
+    import.meta.url === `file://${process.argv[1]}`);
+
+if (isEntryPoint) {
   main().catch((error) => {
     log("error", "the receiver could not start", {
       error: error instanceof Error ? error.message : String(error),
