@@ -103,7 +103,7 @@
   ingest as soon as it has filed a recording, and the route waits for the
   transcript it has just submitted. Verify that a push is answered with
   its transcript and its email in seconds, not in fifteen minutes.
-- [ ] 5.4 Give the owner the URL to point VRP at, and watch the first push:
+- [x] 5.4 Give the owner the URL to point VRP at, and watch the first push:
   the receiver's log records which carrier carried the secret, so the first
   push settles what VRP preserves. Verify that a pushed recording reaches the
   app without the owner touching a browser.
