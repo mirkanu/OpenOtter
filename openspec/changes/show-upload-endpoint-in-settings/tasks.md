@@ -29,5 +29,5 @@
 - [x] 3.1 Extend the verifier for this change with the checks above, and
   run it, the type-check and the existing verifiers. Verify that the
   verifier fails when the card is removed.
-- [ ] 3.2 Deploy and check the live settings screen: the address is at the
+- [x] 3.2 Deploy and check the live settings screen: the address is at the
   top, it copies, and the endpoint still works.
