@@ -74,6 +74,9 @@ module.exports = {
         // VRP sends a wall-clock time, not an offset, so the owner's time
         // zone is what turns it into an instant.
         VRP_TIMEZONE: 'Europe/Dublin',
+        // The app's ingest route, over loopback: a recording pushed from
+        // the phone should not wait for the next scheduled run.
+        INGEST_TRIGGER_URL: 'http://127.0.0.1:3009/api/cron/ingest',
       },
       max_memory_restart: '300M',
       restart_delay: 5000,

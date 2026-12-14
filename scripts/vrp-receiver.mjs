@@ -58,6 +58,18 @@ const CONFIG = {
   hourlyBudgetBytes: Number(
     process.env.VRP_HOURLY_BUDGET_BYTES ?? 2 * 1024 * MiB,
   ),
+  /**
+   * The app's ingest route, over loopback.
+   *
+   * The app scans the inbox on a schedule — every five minutes. A
+   * recording pushed from the phone should not wait for the next tick,
+   * so the receiver asks the app to run the ingest now. The secret is
+   * the one the scheduler uses.
+   */
+  ingestUrl:
+    process.env.INGEST_TRIGGER_URL ||
+    "http://127.0.0.1:3009/api/cron/ingest",
+  cronSecret: process.env.CRON_SECRET || "",
 };
 
 /** The audio formats the app accepts. The same list the app uses. */
@@ -595,6 +607,34 @@ function purgeStaleMetadata() {
   }
 }
 
+/**
+ * Tells the app that a recording has arrived.
+ *
+ * The app's ingest runs on a schedule, every five minutes. A recording
+ * pushed from the phone should not wait for the next tick, so the
+ * receiver asks the app to run the ingest now, over loopback, with the
+ * secret the scheduler uses.
+ *
+ * The answer is not waited for: the recording is already filed, and the
+ * app will find it whether or not the call succeeds. The scheduler's
+ * own run remains the backstop.
+ */
+function triggerIngest() {
+  if (!CONFIG.ingestUrl || !CONFIG.cronSecret) return;
+  fetch(CONFIG.ingestUrl, {
+    method: "POST",
+    headers: {
+      "x-cron-secret": CONFIG.cronSecret,
+      // This caller is waiting for the recording it just handed over.
+      "x-ingest-fresh": "1",
+    },
+  }).catch((error) => {
+    log("warn", "the ingest could not be triggered", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
+}
+
 /* ------------------------------------------------------------------ *
  * The receiver
  * ------------------------------------------------------------------ */
@@ -921,6 +961,10 @@ async function handlePush(request, response, url, carrier) {
     recorded_at: recordedAt,
     bytes,
   });
+
+  // The recording is filed; the app does not have to wait for its next
+  // scheduled run to find it.
+  triggerIngest();
 }
 
 /** The audio extension of the recording, from the names VRP sent. */
