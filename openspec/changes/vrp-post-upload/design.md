@@ -180,7 +180,26 @@ removed without a second AssemblyAI job.
 **Why:** one rule for one job. The receiver is not the place that knows what
 has been transcribed.
 
-### 9. The endpoint is bounded
+### 9. A push answers in minutes, not in a quarter of an hour
+
+The receiver asks the app to run the ingest as soon as it has filed a
+recording, over loopback with the scheduler's secret, so the recording does
+not wait for the next scheduled tick. And when the phone transport asks for
+that run, it says so — `x-ingest-fresh` — and the route waits up to ninety
+seconds for the transcript to be ready and completes it there and then, the
+way the browser upload does.
+
+**Why:** the owner's first push arrived, was filed, and then sat for
+fifteen minutes. The app's ingest runs every five minutes, and the
+reconcile pass will not look at a job that is less than ten minutes old —
+two waits stacked on top of each other, both of them invisible to the
+person waiting.
+
+**The scheduled run does not wait.** It has no one waiting on it, and the
+scheduled pass behaves exactly as it did: the fresh wait is opt-in, and
+only the phone transport asks for it.
+
+### 10. The endpoint is bounded
 
 A single push is capped (512 MB by default, configurable), and the receiver
 keeps a running total of the bytes accepted in the last hour and refuses
