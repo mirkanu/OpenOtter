@@ -60,6 +60,23 @@ export const RECONCILE_SQL = `
   LIMIT 50
 `;
 
+// The same candidates without the age floor.
+//
+// The floor keeps the scheduled pass from polling a job that was
+// submitted a moment ago and cannot be ready yet. A recording that has
+// just been handed over is a different case: the caller is waiting for
+// it, and it is worth asking straight away whether the transcript is
+// there. Nothing else about the pass changes.
+export const RECONCILE_SQL_NO_FLOOR = `
+  SELECT p.job_id, p.filename, p.filepath, p.file_created_at, p.recorded_at
+  FROM pending_jobs p
+  LEFT JOIN recordings r
+    ON r.filepath = p.filepath AND r.status IN ('completed', 'error')
+  WHERE r.id IS NULL
+  ORDER BY p.created_at ASC
+  LIMIT 50
+`;
+
 // Prune pending rows older than 7 days. AssemblyAI jobs do not survive
 // that long, and the same 7-day horizon is the Pass 2 audio orphan sweep
 // cutoff, so the two converge on a single terminal state.
@@ -96,7 +113,9 @@ export interface ReconcileResult {
   pruned: number;
 }
 
-export async function reconcilePendingJobs(): Promise<ReconcileResult> {
+export async function reconcilePendingJobs(
+  options: { ignoreAgeFloor?: boolean } = {},
+): Promise<ReconcileResult> {
   const db = getDatabase();
 
   // 1. Drop pending rows already resolved by the client poll (idempotency
@@ -105,7 +124,9 @@ export async function reconcilePendingJobs(): Promise<ReconcileResult> {
   db.prepare(CLEAR_RESOLVED_SQL).run();
 
   // 2. Walk the candidates, fetching each from AssemblyAI.
-  const rows = db.prepare(RECONCILE_SQL).all() as PendingJobRow[];
+  const rows = db.prepare(
+    options.ignoreAgeFloor ? RECONCILE_SQL_NO_FLOOR : RECONCILE_SQL,
+  ).all() as PendingJobRow[];
 
   let reconciled = 0;
   let stillRunning = 0;

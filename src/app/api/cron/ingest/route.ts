@@ -42,6 +42,10 @@ export async function POST(request: NextRequest) {
 
   const start = Date.now();
 
+  // Whether this caller is waiting for the recording it just handed over.
+  // The phone transport sets it; the scheduler does not.
+  const waitForFresh = request.headers.get("x-ingest-fresh") === "1";
+
   // The lock.
   //
   // The scheduler calls this route every five minutes, and a large
@@ -63,16 +67,62 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    return await runIngest(start);
+    return await runIngest(start, waitForFresh);
   } finally {
     await lock.release();
   }
 }
 
 /**
+ * How long the route waits for a transcript it has just submitted.
+ *
+ * Long enough for a short recording — a voice memo, a test file — and
+ * short enough that the route, which holds the ingest lock, is back
+ * before the next scheduled run. The lock's heartbeat keeps it alive
+ * meanwhile.
+ */
+const FRESH_WAIT_MS = 90_000;
+
+/** How often the route asks AssemblyAI whether the transcript is ready. */
+const FRESH_POLL_MS = 10_000;
+
+/**
+ * Completes the recordings this run has just submitted.
+ *
+ * The age floor is ignored: the job was submitted seconds ago, and the
+ * question is whether the transcript is there yet. The pass stops as
+ * soon as it is.
+ */
+async function completeJustSubmitted(
+  submitted: number,
+): Promise<{ reconciled: number; stillRunning: number; errors: number; pruned: number }> {
+  const deadline = Date.now() + FRESH_WAIT_MS;
+  let result = { reconciled: 0, stillRunning: 0, errors: 0, pruned: 0 };
+
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, FRESH_POLL_MS));
+    try {
+      result = await reconcilePendingJobs({ ignoreAgeFloor: true });
+    } catch (e) {
+      console.warn("[ingest] the fresh reconcile pass failed, continuing:", e);
+      break;
+    }
+    if (result.reconciled > 0) break;
+  }
+
+  console.log(
+    `[ingest] waited for ${submitted} freshly submitted recording(s): ${result.reconciled} reconciled`,
+  );
+  return result;
+}
+
+/**
  * The ingest itself, under the lock.
  */
-async function runIngest(start: number): Promise<NextResponse> {
+async function runIngest(
+  start: number,
+  waitForFresh: boolean,
+): Promise<NextResponse> {
   // Leftovers from a transfer that was interrupted. They are hidden
   // files, so the scan ignores them; this is housekeeping, and the
   // host's disk is 88% full.
@@ -183,6 +233,31 @@ async function runIngest(start: number): Promise<NextResponse> {
     reconcile = await reconcilePendingJobs();
   } catch (e) {
     console.warn("[ingest] the reconcile pass failed, continuing:", e);
+  }
+
+  // --- 4. A recording that was just handed over ---
+  //
+  // A recording that arrives without a browser has no browser to poll for
+  // its result. The reconcile pass is the only thing that can complete it,
+  // and it runs on a schedule — so a recording pushed from the phone
+  // waited for the next tick and then for the pass's age floor before its
+  // transcript and its email arrived.
+  //
+  // The phone transport says so when it asks for the ingest to run: it
+  // sends `x-ingest-fresh`, and the route then waits a little for the
+  // transcript to be ready and completes it now, the way the browser
+  // upload does. A long recording is not ready that quickly: it stays
+  // pending and the scheduled pass picks it up as it always did.
+  //
+  // The scheduled run does not wait. It has no one waiting on it.
+  if (waitForFresh && ingest.submitted > 0) {
+    const fresh = await completeJustSubmitted(ingest.submitted);
+    reconcile = {
+      reconciled: reconcile.reconciled + fresh.reconciled,
+      stillRunning: reconcile.stillRunning + fresh.stillRunning,
+      errors: reconcile.errors + fresh.errors,
+      pruned: reconcile.pruned + fresh.pruned,
+    };
   }
 
   const durationMs = Date.now() - start;

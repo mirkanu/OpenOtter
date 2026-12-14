@@ -124,6 +124,7 @@ async function startReceiver(overrides = {}) {
       VRP_HOURLY_BUDGET_BYTES: String(
         overrides.hourlyBudgetBytes ?? 2 * 1024 * 1024 * 1024,
       ),
+      ...(overrides.env ?? {}),
     },
   });
 
@@ -649,6 +650,75 @@ async function main() {
       }
     } finally {
       pmStyle.kill("SIGTERM");
+    }
+
+    /* --- the receiver tells the app something has arrived --- */
+
+    // The app's ingest runs on a schedule. A recording pushed from the
+    // phone should not wait for the next tick, so the receiver asks the
+    // app to run the ingest now — over loopback, with the scheduler's
+    // secret. A stand-in for the app records the call.
+    const calls = [];
+    const stand = http.createServer((request, response) => {
+      calls.push({
+        method: request.method,
+        secret: request.headers["x-cron-secret"],
+        fresh: request.headers["x-ingest-fresh"],
+      });
+      request.resume();
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end("{}");
+    });
+    await new Promise((resolve) => stand.listen(PORT + 5, "127.0.0.1", resolve));
+
+    const trigger = await startReceiver({
+      inbox: path.join(WORK, "trigger-inbox"),
+      databasePath: path.join(WORK, "trigger.db"),
+      port: PORT + 6,
+    });
+    // The receiver needs the scheduler's secret and the app's address.
+    trigger.child.kill("SIGTERM");
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const triggerWithSecret = await startReceiver({
+      inbox: path.join(WORK, "trigger-inbox"),
+      databasePath: path.join(WORK, "trigger.db"),
+      port: PORT + 6,
+      env: {
+        CRON_SECRET: "verify-cron-secret",
+        INGEST_TRIGGER_URL: `http://127.0.0.1:${PORT + 5}/api/cron/ingest`,
+      },
+    });
+    try {
+      await push(triggerWithSecret.base, {
+        body,
+        contentType,
+        url: `/${TOKEN}/`,
+      });
+      let seen = false;
+      for (let attempt = 0; attempt < 50; attempt++) {
+        if (calls.length > 0) {
+          seen = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      if (
+        seen &&
+        calls[0].method === "POST" &&
+        calls[0].secret === "verify-cron-secret" &&
+        calls[0].fresh === "1"
+      ) {
+        pass("the receiver asks the app to run the ingest");
+      } else {
+        fail(
+          "the receiver asks the app to run the ingest",
+          JSON.stringify(calls),
+        );
+      }
+    } finally {
+      await stopReceiver(triggerWithSecret);
+      await stopReceiver(trigger);
+      await new Promise((resolve) => stand.close(resolve));
     }
 
     /* --- a receiver with no secret --- */
