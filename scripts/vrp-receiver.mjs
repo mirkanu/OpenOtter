@@ -639,18 +639,40 @@ async function purgeTemporaryFiles() {
  * caller that has not proved itself.
  */
 function refuse(request, response, status, payload) {
-  const DRAIN_LIMIT = 2 * 1024 * 1024;
+  // How much of a refused request's body is read and thrown away. The
+  // answer reaches the client through a proxy that is still sending the
+  // body: if the receiver stops reading, the proxy's write fails and it
+  // reports a gateway error instead of the refusal. 32 MB covers any
+  // recording the phone would send, and a caller that has not proved
+  // itself cannot make the receiver read without limit.
+  const DRAIN_LIMIT = 32 * 1024 * 1024;
   let drained = 0;
   let answered = false;
+
   const answer = () => {
     if (answered) return;
     answered = true;
-    if (!response.headersSent) respond(response, status, payload);
+    if (response.headersSent) return;
+    const body = JSON.stringify(payload);
+    response.writeHead(status, {
+      "content-type": "application/json; charset=utf-8",
+      "content-length": Buffer.byteLength(body),
+      "cache-control": "no-store",
+      connection: "close",
+    });
+    // The connection is closed once the answer is out. The request body
+    // may still be arriving — the client is told to stop, and the proxy
+    // in front has the refusal to pass on.
+    response.end(body, () => request.destroy());
   };
+
   request.on("data", (chunk) => {
     drained += chunk.length;
+    // Past the limit, the body is not read any further: the answer goes
+    // out now rather than after megabytes from a caller that has not
+    // proved itself.
     if (drained > DRAIN_LIMIT) {
-      request.destroy();
+      request.pause();
       answer();
     }
   });
