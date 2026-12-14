@@ -40,6 +40,11 @@ module.exports = {
         // plain server variable — a NEXT_PUBLIC_ value is frozen into the
         // bundle at build time, on whichever box ran the build.
         OPENOTTER_APP_URL: 'https://otter.gsdlabs.dev',
+        // The public address of the upload endpoint. Not a secret — the
+        // shared secret it is joined with lives in the environment file.
+        // The settings screen shows the two together, so the owner can
+        // point their recorder at it.
+        UPLOAD_ENDPOINT_URL: 'https://upload.gsdlabs.dev',
         NOTIFICATION_EMAIL: 'manuelkuhs@gmail.com',
         OPENOTTER_RESEND_FROM: 'OpenOtter <noreply@mail.gsdlabs.dev>',
       },
