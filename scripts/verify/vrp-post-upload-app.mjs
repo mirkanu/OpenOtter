@@ -353,6 +353,55 @@ async function main() {
       "the second copy of the recording is not left in the inbox",
       readdirSync(INBOX).filter((name) => !name.startsWith(".")).length === 0,
     );
+
+    // ---- The same recording, under a different name ----
+    const renamed = buildBody({
+      name: "Jeff Aloqiot 11 December 2026 140009.m4a",
+      title: "Jeff Aloqiot 11 December 2026 15:30:00",
+    });
+    const renamedPush = await fetch(`${base}/${TOKEN}/`, {
+      method: "POST",
+      headers: {
+        "content-type": renamed.contentType,
+        "content-length": String(renamed.body.length),
+      },
+      body: renamed.body,
+    });
+    expect(
+      "the same recording under a second name is accepted",
+      renamedPush.status === 201,
+      `status=${renamedPush.status}`,
+    );
+    expect(
+      "the same recording under a second name is one file in the inbox",
+      readdirSync(INBOX).filter((name) => !name.startsWith(".")).length === 1,
+      readdirSync(INBOX).filter((name) => !name.startsWith(".")).join(", "),
+    );
+
+    const third = await fetch(`${BASE_URL}/api/cron/ingest`, {
+      method: "POST",
+      headers: { "x-cron-secret": CRON_SECRET },
+    });
+    expect("the third ingest runs", third.status === 200, `status=${third.status}`);
+    expect(
+      "the recording under a second name is stored once",
+      db.prepare("SELECT id FROM recordings").all().length === 1,
+      `${db.prepare("SELECT id FROM recordings").all().length} recordings`,
+    );
+    expect(
+      "the recording under a second name is transcribed once",
+      submitCalls().length === 1,
+      `${submitCalls().length} submissions`,
+    );
+    expect(
+      "the recording under a second name is emailed once",
+      emails().length === 1,
+      `${emails().length} emails`,
+    );
+    expect(
+      "the recording under a second name leaves nothing in the inbox",
+      readdirSync(INBOX).filter((name) => !name.startsWith(".")).length === 0,
+    );
   } finally {
     receiver.kill("SIGTERM");
   }
