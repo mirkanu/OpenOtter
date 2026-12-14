@@ -3,7 +3,9 @@ import { getDatabase } from "@/lib/database";
 import { isSecretStorageReady, listSecretState } from "@/lib/secrets";
 import { getNotificationEmail, getSpeakerIdentificationState } from "@/lib/settings";
 import { resolveNotificationEmail } from "@/lib/email";
+import { uploadEndpointUrl } from "@/lib/upload-endpoint";
 import { SettingsForm } from "@/components/SettingsForm";
+import { UploadEndpointCard } from "@/components/UploadEndpointCard";
 
 export const dynamic = "force-dynamic";
 
@@ -20,9 +22,15 @@ export default async function SettingsPage() {
   const initialStats = await getStorageStats();
   const speakers = getSpeakerIdentificationState();
 
+  // The address a recording can be pushed to. It is read from the
+  // environment here, on the server, because the screen is rendered per
+  // request — so the secret reaches no other response.
+  const uploadEndpoint = uploadEndpointUrl();
+
   return (
     <main className="container mx-auto p-6">
       <h1 className="text-2xl font-semibold mb-6">Settings</h1>
+      <UploadEndpointCard url={uploadEndpoint} />
       <SettingsForm
         initialRetentionDays={initialRetentionDays}
         initialStats={initialStats}
