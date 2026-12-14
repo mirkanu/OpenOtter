@@ -51,7 +51,29 @@ fi
 pass "the nginx vhost is in the repository"
 
 # --- 1. The vhost ---
-as_root cp "$VHOST_SOURCE" "$VHOST_TARGET"
+# The vhost names the host's own addresses rather than the wildcard:
+# Tailscale already holds the tailscale address on port 443, and a wildcard
+# bind would fail with "address already in use". The two placeholders are
+# filled in with the addresses the host answers on.
+PUBLIC_IPV4="$(curl -4 -fsS -m 15 ifconfig.me 2>/dev/null || true)"
+if [ -z "$PUBLIC_IPV4" ]; then
+  PUBLIC_IPV4="$(ip -4 addr show scope global | awk '/inet /{split($2,a,"/"); print a[1]; exit}')"
+fi
+PUBLIC_IPV6="$(curl -6 -fsS -m 15 ifconfig.me 2>/dev/null || true)"
+if [ -z "$PUBLIC_IPV6" ]; then
+  PUBLIC_IPV6="$(ip -6 addr show scope global | awk '/inet6 /{split($2,a,"/"); print a[1]; exit}')"
+fi
+
+if [ -z "$PUBLIC_IPV4" ]; then
+  fail "the host's public IPv4 address could not be found"
+  exit 1
+fi
+pass "the host answers on $PUBLIC_IPV4${PUBLIC_IPV6:+ and $PUBLIC_IPV6}"
+
+as_root mkdir -p "$(dirname "$VHOST_TARGET")"
+sed -e "s/__PUBLIC_IPV4__/$PUBLIC_IPV4/g" \
+    -e "s/__PUBLIC_IPV6__/${PUBLIC_IPV6:-::1}/g" \
+    "$VHOST_SOURCE" | as_root tee "$VHOST_TARGET" >/dev/null
 as_root ln -sfn "$VHOST_TARGET" "/etc/nginx/sites-enabled/$HOSTNAME_SITE"
 pass "the vhost is installed"
 
@@ -107,11 +129,24 @@ pass "the renewal hook is installed"
 if as_root nginx -t >/dev/null 2>&1; then
   pass "the configuration is valid"
   as_root systemctl reload nginx
+  sleep 1
   pass "nginx was reloaded"
 else
   fail "the configuration is valid"
   as_root nginx -t
   exit 1
+fi
+
+# --- 6. The endpoint answers ---
+# A reload that cannot bind a port leaves nginx running the old
+# configuration and says so in its error log. The endpoint is checked
+# rather than assumed.
+if curl -fsS -m 15 --resolve "$HOSTNAME_SITE:443:$PUBLIC_IPV4" \
+   "https://$HOSTNAME_SITE/healthz" >/dev/null 2>&1; then
+  pass "the endpoint answers over TLS"
+else
+  fail "the endpoint answers over TLS"
+  as_root tail -5 /var/log/nginx/error.log 2>/dev/null
 fi
 
 echo ""

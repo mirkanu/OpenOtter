@@ -628,6 +628,37 @@ async function purgeTemporaryFiles() {
   return removed;
 }
 
+/**
+ * Refuses a request.
+ *
+ * The body is drained before the answer is sent. An upstream that closes
+ * the connection while the request is still being sent makes the proxy in
+ * front report a gateway error instead of the refusal, so the owner would
+ * see "502" where the truth is "your secret is wrong". A body larger than
+ * the drain limit is cut off: there is no point reading megabytes from a
+ * caller that has not proved itself.
+ */
+function refuse(request, response, status, payload) {
+  const DRAIN_LIMIT = 2 * 1024 * 1024;
+  let drained = 0;
+  let answered = false;
+  const answer = () => {
+    if (answered) return;
+    answered = true;
+    if (!response.headersSent) respond(response, status, payload);
+  };
+  request.on("data", (chunk) => {
+    drained += chunk.length;
+    if (drained > DRAIN_LIMIT) {
+      request.destroy();
+      answer();
+    }
+  });
+  request.on("end", answer);
+  request.on("error", answer);
+  request.on("aborted", answer);
+}
+
 /** Sends a small JSON answer. */
 function respond(response, status, payload) {
   const body = JSON.stringify(payload);
@@ -893,21 +924,21 @@ export function createServer() {
     }
 
     if (request.method === "GET" && url.pathname === "/healthz") {
-      respond(response, 200, {
-        status: CONFIG.token ? "ready" : "no-secret",
-        inbox: CONFIG.inbox || null,
-      });
+      // The answer says whether the receiver is ready and nothing else:
+      // this endpoint is on the public internet, and the host's layout is
+      // not the internet's business.
+      respond(response, 200, { status: CONFIG.token ? "ready" : "no-secret" });
       return;
     }
 
     if (request.method !== "POST") {
-      respond(response, 405, { error: "Only POST is accepted here." });
+      refuse(request, response, 405, { error: "Only POST is accepted here." });
       return;
     }
 
     if (!CONFIG.token) {
       log("error", "a request arrived without a secret in the environment");
-      respond(response, 503, { error: "This endpoint is not configured." });
+      refuse(request, response, 503, { error: "This endpoint is not configured." });
       return;
     }
 
@@ -916,7 +947,31 @@ export function createServer() {
       // The path is not logged: when the owner puts the secret in the
       // path, a path is a secret.
       log("warn", "a request arrived without the secret");
-      respond(response, 401, { error: "Not allowed." });
+      refuse(request, response, 401, { error: "Not allowed." });
+      return;
+    }
+
+    // The size and the shape are checked before the body is read, so a
+    // request that is not a recording costs nothing.
+    if (!boundaryFromContentType(request.headers["content-type"] || "")) {
+      refuse(request, response, 415, {
+        error: "The request is not a multipart form.",
+      });
+      return;
+    }
+
+    const declared = Number(request.headers["content-length"] || 0);
+    if (Number.isFinite(declared) && declared > CONFIG.maxUploadBytes) {
+      refuse(request, response, 413, {
+        error: "The recording is larger than this endpoint accepts.",
+      });
+      return;
+    }
+
+    if (budgetExceeded()) {
+      refuse(request, response, 429, {
+        error: "Too much has been uploaded in the last hour.",
+      });
       return;
     }
 
