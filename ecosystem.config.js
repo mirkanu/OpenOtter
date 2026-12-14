@@ -49,5 +49,37 @@ module.exports = {
       error_file: '/home/services/OpenOtter/logs/openotter-error.log',
       out_file: '/home/services/OpenOtter/logs/openotter-out.log',
     },
+    {
+      // The door Voice Recorder Pro pushes a recording through.
+      //
+      // A transport, like the Drive sync: it puts a file in the inbox and
+      // knows nothing about transcription. It runs as its own process so
+      // that a long upload never competes with the app for the event loop,
+      // and so that it can be given a machine-to-machine secret the app
+      // never sees.
+      //
+      // The shared secret comes from the environment file with everything
+      // else — this file holds no credential of its own.
+      name: 'openotter-vrp-receiver',
+      script: 'scripts/vrp-receiver.mjs',
+      cwd: '/home/services/OpenOtter',
+      env: {
+        ...sharedEnv,
+        NODE_ENV: 'production',
+        VRP_RECEIVER_PORT: '3040',
+        VRP_RECEIVER_HOST: '127.0.0.1',
+        INGEST_INBOX_DIR: '/home/services/OpenOtter/inbox',
+        UPLOAD_DIR: '/home/services/OpenOtter/uploads',
+        DATABASE_PATH: '/home/services/OpenOtter/openotter.db',
+        // VRP sends a wall-clock time, not an offset, so the owner's time
+        // zone is what turns it into an instant.
+        VRP_TIMEZONE: 'Europe/Dublin',
+      },
+      max_memory_restart: '300M',
+      restart_delay: 5000,
+      log_file: '/home/services/OpenOtter/logs/vrp-receiver.log',
+      error_file: '/home/services/OpenOtter/logs/vrp-receiver-error.log',
+      out_file: '/home/services/OpenOtter/logs/vrp-receiver-out.log',
+    },
   ],
 };

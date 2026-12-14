@@ -302,6 +302,89 @@ arrives twice is transcribed once.
   the folder first and fetches only what is new, so a folder of fifty
   recordings does not cost fifty downloads every five minutes.
 
+## Pushing a recording from the phone
+
+The Drive route above needs a folder and a browser-free export, but VRP's
+WebDAV export is only reachable from the app's settings menu — a dozen taps
+after every recording. VRP's **POST export** is a tap or two on the
+recording itself: one request, the whole file, straight to the server.
+
+So the server has a door for it. Point VRP at the upload endpoint and the
+recording lands in the same inbox the Drive route fills. The rest is the
+same: transcribed within minutes, listed under the name you gave it, and
+emailed when it is done.
+
+### How it works
+
+```
+Voice Recorder Pro  →  upload endpoint  →  server inbox  →  transcription  →  transcript + email
+```
+
+1. The phone pushes the recording as one multipart POST, with the file
+   name, the title and the audio.
+2. A small receiver checks the shared secret, writes the audio into the
+   watched inbox and works out when the recording was made.
+3. The ingest picks it up, exactly as it picks up a Drive file.
+
+### Setting it up
+
+**1. The shared secret.** It lives in the server's environment file beside
+`CRON_SECRET` — never in the database, never in the settings screen, never
+in a log:
+
+```
+VRP_UPLOAD_TOKEN=<32 random bytes, in hex>
+```
+
+**2. The endpoint.** A hostname of its own — `upload.gsdlabs.dev` — that
+points at the server directly rather than through Cloudflare. The proxy
+caps a request body at 100 MB, and a recording is sent in one request, so a
+long recording has to bypass it. The certificate is issued by Let's Encrypt
+and renewed automatically.
+
+The host's half of the setup is one script:
+
+```sh
+bash scripts/install-upload-endpoint.sh
+```
+
+The DNS record is not made by the script: the hostname has to point at the
+server before the certificate can be issued, and the record must be
+**DNS-only** (grey cloud), or the proxy's 100 MB cap applies to it again.
+
+**3. In Voice Recorder Pro.** Set the export URL to the endpoint, with the
+secret in the path:
+
+```
+https://upload.gsdlabs.dev/<the secret>/
+```
+
+Then share a recording and choose the POST export. It should appear in the
+recordings list within a few minutes.
+
+### What it costs
+
+Transcription costs exactly what it costs for an upload: AssemblyAI charges
+per audio hour, and the receiver buys no extra service calls. A recording
+that is pushed twice is transcribed once.
+
+### Things worth knowing
+
+- **The endpoint is closed.** A request without the secret is refused and
+  nothing is written. The secret is compared in constant time and never
+  appears in a log or a response.
+- **The endpoint is bounded.** One push may not be larger than 512 MB, and
+  the receiver accepts at most 2 GB an hour — a leaked secret should not be
+  able to fill the server's disk or the AssemblyAI bill.
+- **The same recording is transcribed once**, however many times it is
+  pushed. The authority is the file's contents, not its name.
+- **The recording keeps the time it was made.** VRP's recordings carry no
+  usable date of their own, so the time is read out of the file name VRP
+  sends (`Jeff Aloqiot 11 December 2026 140009.m4a`). A recording whose
+  name holds no timestamp falls back to the time it arrived.
+- **The Drive route is still there**, and is still the way to move a long
+  recording that is already on a computer.
+
 ## Roadmap
 
 **v2 — Integrations (next):** Notion OAuth so the app can write to your workspace, and AI-generated summaries via Claude. Transcript emails (with the transcript itself) already work; v2 adds the summary and the Notion link to them. The full loop: upload on your phone → Notion page appears a few minutes later with a summary in your inbox.

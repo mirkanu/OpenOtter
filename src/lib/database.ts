@@ -284,6 +284,29 @@ function runMigrations(db: Database.Database): void {
      ON ingested_files(local_path)`
   );
 
+  // --- Inbox metadata (added by vrp-post-upload) ---
+  // What a transport knows about a file in the inbox that the audio does
+  // not say. The phone transport reads the recording time out of the file
+  // name the recorder sends — VRP's M4A carries no usable date of its own
+  // — and leaves it here for the ingest to pick up.
+  //
+  // One row per inbox file name. The transport writes the row before the
+  // file is renamed into place, so the ingest can never see a file whose
+  // metadata is missing, and the ingest deletes the row once the recording
+  // has been taken in.
+  //
+  // The receiver has the same table in its own code (scripts/vrp-receiver.mjs
+  // is plain JavaScript and cannot import this module); the two definitions
+  // must stay the same.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS inbox_metadata (
+      filename    TEXT PRIMARY KEY,
+      recorded_at TEXT NOT NULL,
+      created_at  TEXT DEFAULT (datetime('now')),
+      updated_at  TEXT DEFAULT (datetime('now'))
+    )
+  `);
+
   // --- One-time backfill — populate delete_after for existing rows using the
   // seeded default_retention_days so the first cleanup sweep clears most of
   // the backlog. Safe to re-run: WHERE delete_after IS NULL guard skips already-set rows.
