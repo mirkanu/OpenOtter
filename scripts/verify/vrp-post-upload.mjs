@@ -12,6 +12,7 @@
  */
 
 import { spawn } from "node:child_process";
+import http from "node:http";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
@@ -153,6 +154,17 @@ function stopReceiver(receiver) {
       resolve();
     }, 2000);
   });
+}
+
+/** The receiver's resident memory, in bytes. */
+function readReceiverMemory(receiver) {
+  try {
+    const status = fs.readFileSync(`/proc/${receiver.child.pid}/status`, "utf8");
+    const match = /VmRSS:\s+(\d+) kB/.exec(status);
+    return match ? Number(match[1]) * 1024 : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Sends a push. */
@@ -394,11 +406,60 @@ async function main() {
       fail("the secret is not in the receiver's log");
     }
 
+    /* --- an upload that is interrupted --- */
+
+    // The body is cut off in the middle. Nothing that looks like a
+    // finished recording may be left in the inbox.
+    const beforeInterrupt = fs
+      .readdirSync(inbox)
+      .filter((name) => !name.startsWith(".")).length;
+    const interrupted = await new Promise((resolve) => {
+      const request = http.request(
+        {
+          host: "127.0.0.1",
+          port: PORT,
+          path: `/${TOKEN}/`,
+          method: "POST",
+          headers: {
+            "content-type":
+              "multipart/form-data; charset=utf-8; boundary=0xKhTmLbOuNdArY",
+            "content-length": String(body.length),
+          },
+        },
+        (response) => {
+          response.resume();
+          resolve(response.statusCode);
+        },
+      );
+      request.on("error", () => resolve(0));
+      request.write(body.subarray(0, Math.floor(body.length / 2)));
+      // Cut the connection off mid-body.
+      request.destroy();
+      resolve(0);
+    });
+    const afterInterrupt = fs
+      .readdirSync(inbox)
+      .filter((name) => !name.startsWith("."));
+    if (afterInterrupt.length === beforeInterrupt) {
+      pass("an interrupted upload leaves nothing in the inbox");
+    } else {
+      fail(
+        "an interrupted upload leaves nothing in the inbox",
+        afterInterrupt.join(", "),
+      );
+    }
+    if (interrupted === 0 || interrupted === 401 || interrupted === 400) {
+      pass("an interrupted upload is refused, not half-accepted");
+    } else {
+      fail("an interrupted upload is refused, not half-accepted", String(interrupted));
+    }
+
     /* --- the real capture, when it is here --- */
 
     const capture = "/home/gsd/vrppost/body-8.bin";
     if (fs.existsSync(capture)) {
       const captured = fs.readFileSync(capture);
+      const memoryBefore = process.memoryUsage().rss;
       const response = await push(receiver.base, {
         body: captured,
         contentType:
@@ -432,6 +493,22 @@ async function main() {
         fail(
           "the captured VRP request keeps the time it was recorded",
           String(response.body?.recorded_at),
+        );
+      }
+
+      // The receiver's own memory, not this process's: a recording is
+      // written to disk as it arrives, so its size does not decide how
+      // much of the host it takes.
+      const receiverRss = readReceiverMemory(receiver);
+      if (receiverRss !== null && receiverRss < 200 * 1024 * 1024) {
+        pass(
+          "the receiver's memory does not follow the size of the recording",
+          `${Math.round(receiverRss / 1024 / 1024)} MB after 16.5 MB`,
+        );
+      } else {
+        fail(
+          "the receiver's memory does not follow the size of the recording",
+          receiverRss === null ? "the receiver's memory could not be read" : `${receiverRss}`,
         );
       }
     } else {
