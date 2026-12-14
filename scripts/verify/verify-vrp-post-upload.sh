@@ -158,6 +158,13 @@ if [ -f deploy/nginx/upload.gsdlabs.dev.conf ]; then
   else
     fail "the endpoint has no body size cap of its own"
   fi
+  # The secret lives in the request line when the owner puts it in the
+  # path, so the request line must not be logged.
+  if grep -qE "log_format[^;]*\$request[^_]" deploy/nginx/upload.gsdlabs.dev.conf; then
+    fail "the endpoint does not log the request line"
+  else
+    pass "the endpoint does not log the request line"
+  fi
 else
   fail "the endpoint's nginx configuration is versioned"
 fi

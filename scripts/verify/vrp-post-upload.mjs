@@ -364,6 +364,32 @@ async function main() {
       );
     }
 
+    /* --- a name with no date in it --- */
+
+    const undated = buildBody({
+      name: "Interview with Jeff.m4a",
+      title: "Interview with Jeff",
+      filename: "Interview with Jeff.m4a",
+    });
+    const undatedPush = await push(receiver.base, {
+      body: undated.body,
+      contentType: undated.contentType,
+      url: `/${TOKEN}/`,
+    });
+    const undatedRecordedAt = undatedPush.body?.recorded_at;
+    const undatedAge =
+      undatedRecordedAt === undefined
+        ? Infinity
+        : Math.abs(Date.now() - Date.parse(undatedRecordedAt));
+    if (undatedPush.status === 201 && undatedAge < 60_000) {
+      pass("a recording with no date in its name keeps its arrival time");
+    } else {
+      fail(
+        "a recording with no date in its name keeps its arrival time",
+        `${undatedPush.status} ${undatedRecordedAt}`,
+      );
+    }
+
     /* --- a file that is not audio --- */
 
     const notAudio = buildBody({
