@@ -94,7 +94,7 @@
   `scripts/restart-with-fresh-env.sh`, which starts both from the ecosystem
   config), and check that both are running and that the receiver's log shows
   no error. Verify with `pm2 list` and the receiver's log.
-- [ ] 5.3 Replay a short VRP request at the public endpoint from outside the
+- [x] 5.3 Replay a short VRP request at the public endpoint from outside the
   host and check that the recording is filed, transcribed, stored and
   emailed — with a recording of seconds, not minutes, so the proof costs
   almost nothing. Verify that the recording appears in the app with its
