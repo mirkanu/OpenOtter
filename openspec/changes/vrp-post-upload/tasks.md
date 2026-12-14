@@ -71,26 +71,26 @@
   shared environment file, its own inbox path, its own port and its own logs
   — with no secret in the file. Verify that `node -e "require('./ecosystem.config.js')"`
   loads it and that the entry holds no credential.
-- [ ] 4.2 Version the nginx vhost for the upload hostname
+- [x] 4.2 Version the nginx vhost for the upload hostname
   (`deploy/nginx/upload.gsdlabs.dev.conf`): TLS from the certificate
   certbot writes, `proxy_request_buffering off` so the body is streamed
   rather than spooled, no body-size cap at nginx, and the ACME challenge
   served on port 80. Verify that `nginx -t` accepts the file on the host.
-- [ ] 4.3 Script the host's half (`scripts/install-upload-endpoint.sh`): it
+- [x] 4.3 Script the host's half (`scripts/install-upload-endpoint.sh`): it
   installs the vhost, opens 443 and 80 in `ufw`, obtains the certificate with
   certbot's webroot method and reloads nginx. Verify that the script is
   idempotent — run it twice and the host is in the same state.
-- [ ] 4.4 Create the DNS record for the upload hostname: it points at the
+- [x] 4.4 Create the DNS record for the upload hostname: it points at the
   host's address and is not proxied, because the proxy would cap the request
   at 100 MB. Verify that the record resolves to the host and that it is
   DNS-only.
 
 ## 5. Deployment and proof
 
-- [ ] 5.1 Put the shared secret in the host's environment file beside
+- [x] 5.1 Put the shared secret in the host's environment file beside
   `CRON_SECRET`, and mirror it into Doppler so it is recoverable. Verify that
   the receiver starts with the secret and refuses every request without it.
-- [ ] 5.2 Deploy the app and the receiver to the host (pull, build, then
+- [x] 5.2 Deploy the app and the receiver to the host (pull, build, then
   `scripts/restart-with-fresh-env.sh`, which starts both from the ecosystem
   config), and check that both are running and that the receiver's log shows
   no error. Verify with `pm2 list` and the receiver's log.
