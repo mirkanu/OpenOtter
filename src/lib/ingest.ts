@@ -17,6 +17,10 @@ import {
   markIngested,
   recordIngestedFile,
 } from "./ingested-files";
+import {
+  deleteInboxMetadata,
+  readInboxMetadata,
+} from "./inbox-metadata";
 
 /**
  * The ingest: the app's side of the watched directory.
@@ -250,6 +254,13 @@ export async function ingestFile(
 
   const sha256 = await sha256OfFile(source);
 
+  // What the transport knows about this file that the audio does not say.
+  // The phone transport leaves the recording time here, because the M4A the
+  // recorder sends carries no usable date. The row is read before anything
+  // is moved, and it is kept if the transcription could not be submitted, so
+  // that the retry does not lose the date.
+  const inboxMetadata = readInboxMetadata(name);
+
   // The authority: have these bytes been transcribed before?
   const existing = findTranscribedPath(sha256);
   if (existing) {
@@ -271,6 +282,8 @@ export async function ingestFile(
       });
     }
     await unlink(source).catch(() => {});
+    // The file is gone; so is what the transport said about it.
+    deleteInboxMetadata(name);
     return "duplicate";
   }
 
@@ -319,17 +332,30 @@ export async function ingestFile(
     throw error;
   }
 
-  // The date the recording was made, from the file's own metadata when it
-  // carries one. Never worth failing an ingest over.
-  let recordedAt: string | null = null;
-  try {
-    const metadata = await parseFile(destination);
-    recordedAt = metadata.common.date ?? null;
-  } catch {
-    recordedAt = null;
+  // The date the recording was made.
+  //
+  // From the transport, when it knows: the phone transport reads the time
+  // out of the file name the recorder sends, because the audio the recorder
+  // sends carries no usable date of its own.
+  //
+  // Otherwise from the file's own metadata, when it carries one. Never
+  // worth failing an ingest over.
+  let recordedAt: string | null = inboxMetadata?.recorded_at ?? null;
+  let fileCreatedAt: string | undefined = inboxMetadata?.recorded_at;
+  if (!recordedAt) {
+    try {
+      const metadata = await parseFile(destination);
+      recordedAt = metadata.common.date ?? null;
+    } catch {
+      recordedAt = null;
+    }
   }
 
-  recordPendingJob(jobId, displayName, destination, undefined, recordedAt);
+  recordPendingJob(jobId, displayName, destination, fileCreatedAt, recordedAt);
+
+  // The recording is stored; what the transport said about the file has
+  // done its work.
+  deleteInboxMetadata(name);
 
   if (row) {
     markIngested(row.id, sha256, destination);

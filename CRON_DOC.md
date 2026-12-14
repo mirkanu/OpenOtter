@@ -225,6 +225,42 @@ The Drive pass is skipped entirely when the credential is not configured,
 and the inbox pass still runs: a file already fetched must not be stranded
 because the credential expired.
 
+## The upload receiver — not a cron job
+
+The phone transport is **not** a scheduled job. It is a long-running
+service, `scripts/vrp-receiver.mjs`, run by PM2 as its own app
+(`openotter-vrp-receiver`) from `ecosystem.config.js`. It listens on
+`127.0.0.1:3040` behind nginx, which terminates TLS for
+`upload.gsdlabs.dev` and streams the body to it.
+
+What it does, in one line: it accepts Voice Recorder Pro's multipart POST,
+checks the shared secret, writes the audio into the same inbox the Drive
+transport fills, and records when the recording was made — because VRP's
+audio carries no usable date of its own.
+
+What it does **not** do: transcribe, email, or decide what has been
+transcribed before. The ingest does all of that, and it does not know or
+care where the file came from.
+
+Things the cron side has to know:
+
+- The receiver writes into the inbox the ingest watches. Its working files
+  are in a hidden `.vrp-tmp` directory inside it, which the scan ignores.
+- The receiver is started and restarted with the app, from the same
+  ecosystem config, so it gets a fresh environment at the same time the
+  app does. Use `scripts/restart-with-fresh-env.sh`, not a bare
+  `pm2 reload`.
+- Without `VRP_UPLOAD_TOKEN` in the environment the receiver refuses every
+  request and says so in its log. It fails closed.
+- Its log is `/home/services/OpenOtter/logs/vrp-receiver.log`.
+- The endpoint's own setup — the nginx vhost, the two open ports and the
+  certificate — is `scripts/install-upload-endpoint.sh`.
+
+The secret is an environment variable and nothing else: not in the
+database, not in the settings screen, not in a log, and not in the nginx
+access log (which records the method and the status, never the request
+line — the request line is where the secret lives).
+
 ## Do NOT
 
 - Edit `/etc/crontab` — the user-level crontab is the right home for
