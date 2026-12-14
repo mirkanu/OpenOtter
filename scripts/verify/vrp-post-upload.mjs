@@ -495,6 +495,59 @@ async function main() {
       await stopReceiver(budgeted);
     }
 
+    /* --- a receiver started the way pm2 starts it --- */
+
+    // pm2 runs the program through its own wrapper: the first argument is
+    // pm2's file, not the receiver's, and the receiver has to find itself
+    // in pm2's environment instead. The receiver is loaded here exactly
+    // that way — imported, with pm_exec_path naming it.
+    const pmStyle = spawn(
+      "node",
+      ["-e", `import(${JSON.stringify(RECEIVER)})`],
+      {
+        cwd: path.resolve("."),
+        stdio: ["ignore", "pipe", "pipe"],
+        env: {
+          ...process.env,
+          pm_exec_path: path.resolve(RECEIVER),
+          pm_id: "verify",
+          VRP_UPLOAD_TOKEN: TOKEN,
+          VRP_RECEIVER_PORT: String(PORT + 4),
+          VRP_RECEIVER_HOST: "127.0.0.1",
+          INGEST_INBOX_DIR: path.join(WORK, "pm-inbox"),
+          DATABASE_PATH: path.join(WORK, "pm.db"),
+          VRP_TIMEZONE: "Europe/Dublin",
+        },
+      },
+    );
+    const pmLog = [];
+    pmStyle.stdout.on("data", (chunk) => pmLog.push(chunk.toString()));
+    pmStyle.stderr.on("data", (chunk) => pmLog.push(chunk.toString()));
+    try {
+      let up = false;
+      for (let attempt = 0; attempt < 50; attempt++) {
+        try {
+          const response = await fetch(`http://127.0.0.1:${PORT + 4}/healthz`);
+          if (response.status === 200) {
+            up = true;
+            break;
+          }
+        } catch {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+      }
+      if (up) {
+        pass("a receiver started the way pm2 starts it comes up");
+      } else {
+        fail(
+          "a receiver started the way pm2 starts it comes up",
+          pmLog.join("").slice(0, 200),
+        );
+      }
+    } finally {
+      pmStyle.kill("SIGTERM");
+    }
+
     /* --- a receiver with no secret --- */
 
     const secretless = await startReceiver({

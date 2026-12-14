@@ -68,6 +68,14 @@ else
   pass "the receiver has no default secret"
 fi
 
+# pm2 starts the program through its own wrapper, so the receiver cannot
+# find itself by its first argument alone.
+if grep -q "pm_exec_path" scripts/vrp-receiver.mjs; then
+  pass "the receiver finds itself when pm2 starts it"
+else
+  fail "the receiver finds itself when pm2 starts it"
+fi
+
 # The receiver must fail closed: with no secret in its environment it
 # refuses every request.
 if grep -q 'if (!CONFIG.token)' scripts/vrp-receiver.mjs; then
